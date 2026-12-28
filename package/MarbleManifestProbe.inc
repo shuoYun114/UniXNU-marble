@@ -70,6 +70,24 @@ static int marble_trial_probe(proc_t p, user_addr_t scratch, DTEntry chosen,
     // An existing tree is eligible only after full validation, including the manifest bytes.
     snprintf(source, sizeof(source), "/private/var/marble/modem/trial%u-%02x%02x%02x%02x%02x%02x%02x%02x",
         level,digest[0],digest[1],digest[2],digest[3],digest[4],digest[5],digest[6],digest[7]);
+    {
+        vfs_context_t fix_vc = vfs_context_current();
+        const char *const fix_dirs[] = {"/private/var/marble", "/private/var/marble/modem"};
+        for (unsigned fi = 0; fi < 2; ++fi) {
+            vnode_t fix_vp = NULLVP;
+            if (!vnode_lookup(fix_dirs[fi], VNODE_LOOKUP_NOFOLLOW_ANY, &fix_vp, fix_vc)) {
+                if (vnode_vtype(fix_vp) == VDIR) {
+                    struct vnode_attr fix_va;
+                    VATTR_INIT(&fix_va);
+                    VATTR_SET(&fix_va, va_uid, 0);
+                    VATTR_SET(&fix_va, va_gid, 0);
+                    VATTR_SET(&fix_va, va_mode, 0755);
+                    (void)vnode_setattr(fix_vp, &fix_va, fix_vc);
+                }
+                vnode_put(fix_vp);
+            }
+        }
+    }
     int err = marble_trial_check("/private/var/marble/modem", true, false);
     if (err) return err;
     err = marble_trial_mkdir(p, scratch, source);

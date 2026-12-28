@@ -11,6 +11,7 @@
 #include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
 volatile int marble_bb_overlay[4];
+volatile int marble_carrier_overlay[4];
 #include <pexpert/device_tree.h>
 volatile int native_xigua_clean[8];
 int native_marble_metal_prepare(proc_t, user_addr_t);
@@ -660,6 +661,24 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
                         point, sizeof(point), lower, "/usr/standalone/firmware/Baseband/Mav23/Info.plist",
                         &bb[1], &bb[2]);
                 }
+            }
+        }
+        {
+            static const char carrier_src[] = "/private/var/ngpu/carrier-local/CMCC_hk.bundle";
+            static const char carrier_dst[] = "/System/Library/Carrier Bundles/iPhone/CMCC_hk.bundle";
+            static const char carrier_probe[] = "/private/var/ngpu/carrier-local/CMCC_hk.bundle/overrides_D83_D84_D37_D38.plist";
+            vnode_t cf = NULLVP;
+            marble_carrier_overlay[0] = vnode_lookup(carrier_probe, 0, &cf, vfs_context_current());
+            if (!marble_carrier_overlay[0]) {
+                vnode_put(cf);
+                native_gpu_addon_mount_flags(0, process, scratch, 0x400,
+                    carrier_src, sizeof(carrier_src),
+                    carrier_dst, sizeof(carrier_dst),
+                    "/System/Library/Carrier Bundles/iPhone/CMCC_hk.bundle/carrier.plist",
+                    "/System/Library/Carrier Bundles/iPhone/CMCC_hk.bundle/signatures/overrides_D83_D84_D37_D38.plist",
+                    &marble_carrier_overlay[1], &marble_carrier_overlay[2]);
+                printf("MarbleCarrier: CMCC_hk D83 overlay=%d/%d\n",
+                    marble_carrier_overlay[1], marble_carrier_overlay[2]);
             }
         }
     }
