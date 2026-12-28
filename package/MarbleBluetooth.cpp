@@ -67,7 +67,7 @@ struct Bluetooth {
     uint32_t pending,rx_wake,power_request,started;
     unsigned log,baud,keepUartClock;
     uint8_t address[6];
-    bool resources,powered,gated,clocked,serial_irq,wake_irq,service,initializing,loopback;
+    bool resources,powered,gated,clocked,serial_irq,wake_irq,service,initializing,loopback,probe;
     uint8_t loop_rx[16];unsigned loop_length;
 } bt;
 constexpr unsigned kRx=79,kBtEnable=81,kSwCtrl=82,kXo=204;
@@ -614,6 +614,7 @@ void sampleController() {
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "marble-bluetooth");
     native_bluetooth_stats[10] = 2;
+    (void)address();
     const uint64_t addonDeadline = nowNs(nullptr) + 30000000000ULL;
     int addon;
     while ((addon = __atomic_load_n(&marble_addon_install_result, __ATOMIC_ACQUIRE)) == 0 &&
@@ -641,6 +642,10 @@ void worker(void *, wait_result_t) {
     native_bluetooth_stats[0] = 0;
     native_bluetooth_stats[10] = 4;
     printf("[bluetooth] UART.SK registered, awaiting native session\n");
+    if (bt.probe) {
+        bt.probe = false;
+        (void)requestPower(nullptr, true);
+    }
     uint64_t closeAt = 0;
     uint64_t lastSession = 0;
     for (;;) {
@@ -745,6 +750,7 @@ extern "C" void native_marble_bluetooth_start(void) {
     uint32_t expected=0;if(!__atomic_compare_exchange_n(&bt.started,&expected,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
     native_bluetooth_stats[0]=1;
     native_bluetooth_stats[10]=1;
+    bt.probe = enabled >= 2;
     PE_parse_boot_argn("log-bluetooth",&bt.log,sizeof(bt.log));
     PE_parse_boot_argn("qbt-keep-uart-clock", &bt.keepUartClock, sizeof(bt.keepUartClock));
     if(bt.log>=2)native_bluetooth_boot_text=static_cast<char *>(IOMallocData(8192));
