@@ -1,0 +1,259 @@
+schema_version = 1
+
+[device]
+name = "marble"
+soc = "SM7475"
+os_profile = "kernel"
+summary = "Experimental os27 port for Redmi Note 12 Turbo / POCO F5 (SM7475, Adreno 725), based on UniXNU-fuxi / FoXLinne/UniXNU-marble. Uses 7-core XNU (firmware on affinity 0x100), 16 KiB pages, RootStage resident USB, DPU 4-layer composition (1080x2400 120 Hz, BGRA/UBWC) with NativeMetal (os27 branch), AudioReach/AW88263 audio and haptics, WCN6855 Wi-Fi, Bluetooth qbt probe with early address publication, Qualcomm baseband/IPA with 5G SA NAS patch and CMHK D83 carrier overlay, D83 runtime services and IPA installer, plus Qualcomm A/B slot switcher and cold reboot support."
+
+[[area]]
+id = "configuration"
+status = "implemented"
+components = ["ArmDTPlatform","SoftwareAES","AppleKeyStoreState"]
+paths = ["board.toml","feeds.toml","configs/marble_defconfig","profiles/system.json","profiles/os/kernel/profile.toml","patches/xnu/**"]
+inputs = ["SM7475 board, kernel os_profile, pinned upstream revisions (upstream_revisions.json), and local SDK/system inputs"]
+configuration = ["board.toml schema v2 (os_profile = kernel, 16 KiB page size), feeds.toml, marble_defconfig, profiles/system.json, and profiles/os/kernel/profile.toml"]
+procedure = ["Review selected components, local input layout, and pinned revisions before running ./marble build."]
+findings = ["Board configuration uses schema v2 with 16 KiB page size, D83 runtime/kernel profile settings, and pinned upstream references in upstream_revisions.json."]
+completion = ["A clean source checkout resolves every required input and produces a reproducible build."]
+limits = ["Local SDK, IPSW/system volume, firmware, and identity inputs are not distributed in this repository."]
+next_action = ["Keep pinned revisions synchronized across upstream updates and verify clean builds when ABI inputs change."]
+
+[[area.evidence]]
+kind = "source"
+reference = "board.toml"
+result = "Board configuration and component selections for os27 (os_profile = kernel)."
+
+[[area]]
+id = "firmware"
+status = "implemented"
+components = ["DarwinBoot"]
+paths = ["firmware/**","package/MarblePkg/**","package/RuntimeUsb.cpp","patches/DarwinBoot/**"]
+inputs = ["Marble UEFI firmware, DarwinBoot, RootStage2, and local matching payload"]
+configuration = ["board.toml firmware.dsc, firmware.fd, payload.loader = firmware, rootstage-runtime-usb=3, and boot_b persistent target"]
+procedure = ["Use ./marble bootloader to enter Fastboot, then flash or temporarily boot marble.img with matching system and Data volumes."]
+findings = ["Uses UEFI firmware handoff with RootStage resident USB and persistent boot_b booting. Added Qualcomm-exact A/B slot switcher (b -> a) with sysctl (4e0a1c81) and native_marble_reboot_cold in RuntimeUsb.cpp (99d22e55)."]
+completion = ["Repeatable cold boot, slot switching, and matching firmware/payload handoff."]
+limits = ["Compiled firmware binaries and signed boot images are not redistributed in this repository."]
+next_action = ["Record repeatable cold-boot and slot-switch logs on a pinned release candidate."]
+
+[[area.evidence]]
+kind = "source"
+reference = "board.toml"
+result = "Firmware loader, payload, and boot_b configuration source; not a published firmware binary."
+
+[[area]]
+id = "cpu"
+status = "implemented"
+components = ["ArmCpu"]
+paths = ["package/MarbleCpu.cpp","package/MarbleCpuSleep.c","profiles/os/kernel/marble.dts"]
+inputs = ["SM7475 CPU topology (0x0..0x700), PSCI, GIC, and platform timer"]
+configuration = ["cpus=7, smp=1, armcpu-self-ipi=1, armcpu-edge=1, and cpu_regs = 0,0x100,0x200,0x300,0x400,0x500,0x600,0x700 (firmware reserves affinity 0x100)"]
+procedure = ["Verify enabled core topology, timer interrupts, and IPI delivery alongside the board DTS."]
+findings = ["Board-specific CPU bring-up and idle integration runs XNU on 7 cores while firmware occupies affinity 0x100."]
+completion = ["Verify CPU entry, timer interrupts, IPIs, and idle transitions across all 7 enabled cores."]
+limits = ["No public raw per-core timer/IPI log artifact is attached to this record."]
+next_action = ["Publish sanitized per-core timer, IPI, and idle validation results for a pinned build."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleCpu.cpp"
+result = "7-core SM7475 CPU bring-up and sleep integration source."
+
+[[area]]
+id = "memory"
+status = "implemented"
+components = ["ArmSmmu4K"]
+paths = ["profiles/os/kernel/marble.dts","package/MarbleAppsSmmu.c"]
+inputs = ["DRAM handoff, reservations, 16 KiB kernel page size, and DMA-capable device buffers"]
+configuration = ["page_size = 16384, dram_size = 0x400000000, owned_memory_size = 0x200000000, memory-outside=1, and MarbleAppsSmmu.c"]
+procedure = ["Review memory reservations and SMMU stream mappings against the firmware memory map."]
+findings = ["Configured for 16 KiB pages with memory-outside=1 and Apps SMMU integration (ArmSmmu4K)."]
+completion = ["Validate reserved ranges and DMA mappings without overlaps on the target hardware."]
+limits = ["DRAM profile is not an inventory of all retail variants; no public raw memory-map log is attached."]
+next_action = ["Validate reserved ranges and DMA mappings across memory variants on a pinned build."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleAppsSmmu.c"
+result = "Apps SMMU integration source."
+
+[[area]]
+id = "storage"
+status = "implemented"
+components = ["RamBlock"]
+paths = ["package/MarbleUfs.cpp","package/MarbleRootDisk.cpp","profiles/storage.json"]
+inputs = ["UFS host, system volume image, and separate persistent Data volume"]
+configuration = ["marble-ufs=1, MarbleUfs.cpp, MarbleRootDisk.cpp, and profiles/storage.json"]
+procedure = ["Keep root and persistent Data volumes separate and verify UUIDs listed in profiles/storage.json."]
+findings = ["UFS and root-disk drivers are implemented with separate root and persistent Data volume identity tracking in profiles/storage.json."]
+completion = ["Demonstrate repeatable root mounts and confirm preservation of existing partitions and Data."]
+limits = ["No public raw storage benchmark or multi-day persistence log is attached."]
+next_action = ["Capture sanitized root-mount and Data-persistence checks on a pinned image."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleUfs.cpp"
+result = "UFS driver source with storage layout tracked in profiles/storage.json."
+
+[[area]]
+id = "display"
+status = "implemented"
+components = ["GopFramebuffer"]
+paths = ["package/MarbleDisplay.cpp","package/MarbleBacklight.cpp","package/MarbleScanout.cpp","profiles/marble-display.toml"]
+inputs = ["SM7475 DPU (VIG0-VIG3, LM0), 1080x2400 120 Hz panel, and GopFramebuffer 94af491 composition logic"]
+configuration = ["sheng-dpu-scanout=3, sheng-vsync=120, sheng-vsync-fixed=1, sheng-fb-bgra=1, sheng-fb-gpu=1, marble-display-flip=1, marble-display-mmio=1, marble-dpu-ubwc=2, marble-display-scale=2"]
+procedure = ["Validate layer bounds, stride, format (BGRA, UBWC4 BGRA, l10r, RGhA), vsync interrupt count, and CTL_FLUSH."]
+findings = ["Implements 4-layer DPU composition at 1080x2400 120 Hz using 12x 32 MiB mapping slots, with unsupported video planes routed through Metal before DPU composition (7d0285f9) and video YUV conversion handled in Metal."]
+completion = ["Verify geometry, brightness, layer composition, and resume without corruption."]
+limits = ["No public frame-pacing or full brightness-range measurement artifact is attached."]
+next_action = ["Attach sanitized display geometry, frame-pacing, and resume checks for a pinned image."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleDisplay.cpp"
+result = "SM7475 DPU/display driver source (see README.md for 4-layer composition details)."
+
+[[area]]
+id = "input"
+status = "implemented"
+components = ["QcomGeniSpi"]
+paths = ["package/MarbleTouch.cpp","package/MarbleButtons.cpp","package/MarbleHid18.cpp","package/HidHomeProbe.cpp"]
+inputs = ["Goodix touch controller, QcomGeniSpi bus, physical buttons (hold, voldown, volup), and SLPI sensor HID"]
+configuration = ["QcomGeniSpi component, board.toml adt.buttons (home-button-type = 2), MarbleTouch.cpp, MarbleButtons.cpp, and MarbleHid18.cpp"]
+procedure = ["Validate touch contacts, physical buttons, and SLPI/HID sensors separately including after resume."]
+findings = ["Touch, physical buttons (hold, voldown, volup), and HID/SLPI sensor integration are implemented for os27."]
+completion = ["Verify coordinates, multi-touch gestures, keys, and sensor events through lock and resume."]
+limits = ["No public raw touch/button acceptance log is attached."]
+next_action = ["Record physical multi-touch, gesture, and button checks on a pinned candidate."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleTouch.cpp"
+result = "Touch and input integration source."
+
+[[area]]
+id = "gpu"
+status = "implemented"
+components = []
+paths = ["package/MarbleGpu.cpp","package/MarbleAdreno.cpp","package/MarbleGmu.cpp","package/MarbleMetal.c","profiles/abi/kernel/marble-gpu.json"]
+inputs = ["Adreno 725 GPU, GMU, Mesa/IR3/AIR toolchain, and NativeMetal os27 branch (fdc726f)"]
+configuration = ["marble-adreno=1, sheng-gpu-addon=1, sheng-gpu-preempt=2, gpu-ttbr=2, and AIR v13 persistent shader cache"]
+procedure = ["Match kernel, runtime.gpuaddon, and NativeMetal os27 revision (recorded in gpu-build.json) before evaluating frames and fences."]
+findings = ["Adreno 725 + GMU submission and NativeMetal os27 integration include UBW0 cleanup for rotated writes, persistent AIR v13 shader caching, fragment progress tracking with host-page aligned GPU mappings (41d46acb), and refreshed Adreno/framebuffer patches (8013d50c)."]
+completion = ["Verify sustained frames, fences, and preemption without GPU faults on a pinned build."]
+limits = ["NativeMetal source and runtime.gpuaddon outputs live outside this repository; no public benchmark log is attached."]
+next_action = ["Publish sanitized rendering and stability checks tied to matching kernel and NativeMetal revisions."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleGpu.cpp"
+result = "Adreno 725 GPU integration source (companion NativeMetal fdc726f)."
+
+[[area]]
+id = "network"
+status = "implemented"
+components = []
+paths = ["feeds.toml","package/MarbleWifi.cpp","package/MarbleWifiNet.cpp","package/MarbleBluetooth.cpp","profiles/wifi-wcn6855-hw21.json"]
+inputs = ["WCN6855 Wi-Fi/Bluetooth hardware, firmware profiles, and OS network/BT interfaces"]
+configuration = ["marble-wifi=4, marble-wifi-service=1, marble-wlan-batch=1, qbt=1, and profiles/wifi-wcn6855-hw21.json"]
+procedure = ["Verify Wi-Fi association, signal reporting, local network identity, SSH, and Bluetooth qbt bring-up separately."]
+findings = ["WCN6855 Wi-Fi preserves signal reporting and local network identity (654b9e62) with key-only SSH integrated (14d56d51). Bluetooth source includes early Bluetooth address publication, qbt probe, and MobileGestalt migration (f09c5b4a); README notes bluetooth=0 in older dev configs while board.toml enables qbt=1."]
+completion = ["Verify Wi-Fi throughput, reconnect, and Bluetooth pairing/audio on the same pinned build."]
+limits = ["Bluetooth remains in active development; no public raw throughput or pairing log is attached."]
+next_action = ["Validate WCN6855 Wi-Fi soak and Bluetooth qbt pairing/audio behavior on a pinned build."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleWifi.cpp"
+result = "WCN6855 Wi-Fi driver source; Bluetooth qbt probe is in package/MarbleBluetooth.cpp."
+
+[[area]]
+id = "cellular"
+status = "implemented"
+components = []
+paths = ["package/MarbleQrtr.c","package/MarbleCellularAgent.mm","package/MarbleCellularService.inc","package/xigua/UPSTREAM.json","patches/modem/**"]
+inputs = ["Modem firmware, QRTR/QMI, QcomBaseband-marble, unixnu-xigua, voice calibration packs, and carrier overlay"]
+configuration = ["marble-modem=1, marble-online=1, marble-ipa-stage=98, 5G SA NAS patch, and CMHK D83 carrier overlay"]
+procedure = ["Verify QRTR/QMI service bring-up, IPA data path, SIM registration, carrier overlay, and voice routing separately."]
+findings = ["Integrates QcomBaseband-marble and unixnu-xigua with QRTR/IPA data and voice plumbing. Commit 38ef9743 adds the 5G SA NAS patch, CMHK D83 carrier overlay, and modem trial directory permissions."]
+completion = ["Verify stable data, voice, SMS, and modem recovery on a pinned build."]
+limits = ["Voice calibration packs and private carrier/device identity inputs stay local; no public raw modem log is attached."]
+next_action = ["Capture sanitized 5G SA data, voice, and SMS validation results on a pinned candidate."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleQrtr.c"
+result = "QRTR/baseband integration source (see package/xigua/UPSTREAM.json for upstream provenance)."
+
+[[area]]
+id = "audio"
+status = "implemented"
+components = []
+paths = ["package/MarbleAudio.cpp","package/MarbleAdsp.cpp","package/MarbleCodecDevice.cpp","package/MarbleHaptics.cpp","profiles/audio/aw88263-music.json"]
+inputs = ["ADSP (adsp2.mbn), AudioReach, AW88263 dual speakers, mic, voice call path, and haptics hardware"]
+configuration = ["marble-audio=2, marble-haptics=2, and profiles/audio/aw88263-music.json"]
+procedure = ["Test media speaker output, mic capture, voice call routing, lock-screen playback, and haptics separately."]
+findings = ["Implements AudioReach, AW88263 speakers, mic, voice call path, and haptic services; commit 03f538cf tunes speaker processing and haptic playback."]
+completion = ["Verify stable playback, capture, voice routing, and haptics through lock and resume."]
+limits = ["No public audio measurement or lock-screen playback log is attached."]
+next_action = ["Run separate playback, voice call, lock-screen, and haptic acceptance checks on a pinned build."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleAudio.cpp"
+result = "AudioReach/AW88263 audio driver source."
+
+[[area]]
+id = "power"
+status = "implemented"
+components = []
+paths = ["package/MarbleBattery.cpp","package/MarbleCharging.cpp","package/MarblePmgr.cpp","package/MarbleBattmgr.c"]
+inputs = ["Battery, charging controller, SLPI/ALS, PMGR, and board power/sleep states"]
+configuration = ["marble-power=1, marble-sleep=1, darkwake=0, and sleep-disabled = 0 in board.toml"]
+procedure = ["Record battery telemetry, charging behavior, and sleep/wake transitions on a matched candidate image."]
+findings = ["Implements SLPI/sensor registry, auto-brightness, charging, battery telemetry, and sleep integration (marble-power=1, marble-sleep=1)."]
+completion = ["Confirm telemetry units, charging curve, and safe sleep, wake, and shutdown."]
+limits = ["No public charging-curve or overnight sleep-soak log is attached."]
+next_action = ["Collect charging curve, thermal, and overnight sleep/wake checks on a pinned build."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/MarbleBattery.cpp"
+result = "Battery and power integration source."
+
+[[area]]
+id = "packaging"
+status = "implemented"
+components = ["XnuPrelink"]
+paths = ["board.toml","scripts/build_device.py","README.md","source_origins.json","upstream_revisions.json"]
+inputs = ["Local SDK, XNU core.a, IPSW/system volumes, NativeMetal os27, Mesa, and device identity inputs"]
+configuration = ["./marble build, scripts/build_device.py, appsync=1, owner-staged-apps=1, and 24B119 D83 kernel prelink symbols"]
+procedure = ["Run ./marble build with required local inputs under outputs/UniXNU_marble/inputs and inspect generated image.json."]
+findings = ["Assembles RootStage, kernel, ADT, ADSP/SLPI, runtime resources, and system volume mappings via scripts/build_device.py. Recent commits add 9 verified 24B119 D83 kernel prelink symbols (90130735), D83 runtime services (14d56d51), IPA staging in /private/var/tmp with no-sandbox entitlement (39a72023), and truncated IPA download rejection (94099cdc)."]
+completion = ["Produce a reproducible marble.img with matched kernel.macho and image.json manifest."]
+limits = ["Locally supplied system images, SDKs, firmware, and signing materials are not published in this repository."]
+next_action = ["Keep prelink symbol tables and upstream_revisions.json aligned across kernel and OS updates."]
+
+[[area.evidence]]
+kind = "source"
+reference = "README.md"
+result = "Build entry points, local input inventory, and packaging workflow documentation."
+
+[[area]]
+id = "diagnostics"
+status = "implemented"
+components = []
+paths = ["package/MarbleBootLog.inc","package/BootUiTraceProbe.c","package/RuntimeUsb.cpp","README.md"]
+inputs = ["RootStage2 resident USB, msgbuf, kernel.macho symbols, and persistent boot logs"]
+configuration = ["rootstage-runtime-usb=3, msgbuf=1048576, and persistent boot log capture"]
+procedure = ["Capture boot and runtime logs over RootStage resident USB or key-only SSH and symbolicate against matching kernel.macho."]
+findings = ["Implements RootStage resident USB diagnostics and persistent boot-log capture (4bff6909) alongside native cold reboot support (99d22e55)."]
+completion = ["Correlate candidate failures with matching kernel.macho UUID, source revision, and sanitized logs."]
+limits = ["Raw device logs and hardware identifiers are kept local and not published in this repository."]
+next_action = ["Document a minimal sanitized diagnostic capture checklist for future release candidates."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/RuntimeUsb.cpp"
+result = "RootStage resident USB and reboot/diagnostic transport source."
