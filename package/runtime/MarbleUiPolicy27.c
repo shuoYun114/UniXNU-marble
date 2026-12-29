@@ -64,6 +64,11 @@ const char *native_marble_cellular_text_fixup(unsigned index)
         "dyld_shared_cache_arm64e.34,6ac6f9c,0800781e080dd31a087d131b0001621e,0800789e080dd39a087d139b0001629e",
         "dyld_shared_cache_arm64e.34,6ac542c,ea02621e0803621e,ea02629e0803629e",
         "dyld_shared_cache_arm64e.34,6b0ddbc,0900621e,0900629e",
+        /* D83 24C101 CommCenter: supportsLLFilters() returns true on D83,
+         * causing +0xc80414 to call ApplePDPHelperInterface::getInstance()
+         * (NULL on marble) without a null check before [x0] dereference.
+         * Return 0 so +0xc80410 branches cleanly to the epilogue (+0xc80468). */
+        "CommCenter,c8040c,8f683c94c0020034,00008052c0020034",
 #endif
         /* LCSCaptureApplicationMonitor metadata changes: its own bundle ID is
          * already inserted. The else-branch retains the optional container

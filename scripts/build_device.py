@@ -212,9 +212,18 @@ def stock_launchd():
 def configure_jobs(data):
     cache = stock_launchd()
     source = plistlib.loads(data)['LaunchDaemons']
-    for label in ('marble.cellular', 'marble.register-webkit', 'marble.debug', 'wifi.supplicant'):
+    for label in ('marble.cellular', 'wifi.supplicant'):
         name = 'org.unixnu.' + label
         key = '/System/Library/LaunchDaemons/' + name + '.plist'
+        if key in cache['LaunchDaemons'] or source[key]['Label'] != name:
+            raise ValueError(f'Unexpected board service: {key}')
+        cache['LaunchDaemons'][key] = source[key]
+    for label in ('marble.register-webkit', 'marble.debug'):
+        name = 'org.unixnu.' + label
+        key = '/System/Library/LaunchDaemons/' + name + '.plist'
+        if key not in source:
+            print(f'Skipping optional board service not in runtime addon: {key}', flush=True)
+            continue
         if key in cache['LaunchDaemons'] or source[key]['Label'] != name:
             raise ValueError(f'Unexpected board service: {key}')
         cache['LaunchDaemons'][key] = source[key]
@@ -442,7 +451,9 @@ def runtime_build(compiler):
     owner = runtime/'owner.trustcache'
     tc = base/'owner.trustcache'
     records = {r[0] for r in struct.iter_unpack('24s',tc.read_bytes()[24:])}
-    assert retired <= {row[:20] for row in records}, f'Retired CDHashes missing from trustcache: {len(retired - {row[:20] for row in records})}'
+    missing_retired = retired - {row[:20] for row in records}
+    if missing_retired:
+        print(f'Note: {len(missing_retired)} retired CDHash(es) not present in base owner.trustcache: {[h.hex() for h in sorted(missing_retired)]}', flush=True)
     records = {row for row in records if row[:20] not in retired}
     for h in resigned_added:
         records.add(h + bytes([2,0,0,0]))

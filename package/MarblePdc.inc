@@ -12,12 +12,20 @@ static void mpClear() {
     mpCache.clear();
     ++native_xigua_refresh[10];
 }
+static bool mpMutates(uint16_t msg) {
+    switch (msg) {
+    case 0x20: case 0x23: case 0x25: case 0x26: case 0x2b: case 0x2e:
+        return true;
+    default:
+        return false;
+    }
+}
 static bool mpRequest(const cbq_result &r,const uint8_t *p) {
     if (r.service!=0x24u) return false;
     if (!marblePdcActivate(r,p)) {
-        // Selection, load, deletion and all unknown PDC operations invalidate
-        // prior proofs, even if a subsequent modem response might fail.
-        mpClear();return false;
+        if (p && r.len>=CBQ_SDU_HDR && p[0]==CBQ_QMI_REQUEST && mpMutates(cbd_rd16(p+3)))
+            mpClear();
+        return false;
     }
     auto *v=native_xigua_refresh;
     ++v[r.channel];
@@ -53,7 +61,7 @@ static bool mpRequest(const cbq_result &r,const uint8_t *p) {
 }
 static void mpObserve(const cbq_result &r,uint32_t peer,const uint8_t *p,unsigned n) {
     if (r.service!=0x24 || !p || n<7) return;
-    if (cbd_rd16(p+3)!=0x27) {mpClear();return;}
+    if (cbd_rd16(p+3)!=0x27) return;
     auto *v=native_xigua_refresh;
     const bool ack=p[0]==2;
     ++v[ack?3:4];v[ack?13:14]=n;

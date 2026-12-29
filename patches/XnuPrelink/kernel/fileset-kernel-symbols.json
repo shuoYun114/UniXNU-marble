@@ -670,6 +670,12 @@
       "native_symbol": "__ZN12OSDictionary14iterateObjectsEU13block_pointerFbPK8OSSymbolP8OSObjectE",
       "evidence": "24B119 com.apple.kernel: confirmed block_pointer overload (add x24, x1, #16) immediately preceding OSIterator::getMetaClass.",
       "original_sha256": "1f40347ba961d532d8575e8f9b32d5eb89f80fbe604b09695fb793c9de33275e"
+    },
+    {
+      "original": "0xfffffff00a8583d0",
+      "native_symbol": "_sched_enable_acc_rail",
+      "evidence": "24B119 com.apple.kernel: sole function between _sched_perfcontrol_check_oncore_thread_preemption and _sched_disable_acc_rail (imported by ApplePMGR).",
+      "original_sha256": "e7236aaede093c320decf61c88c7cfb52b30395c92769843e648aaf41c8676a0"
     }
   ],
   "data": [

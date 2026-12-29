@@ -1,5 +1,6 @@
 """Compile the shared graphics stack against the board kernel SDK."""
 from concurrent.futures import ThreadPoolExecutor
+import shutil
 import hashlib
 import json
 import shlex
@@ -27,6 +28,7 @@ _SAVED_WORKSPACE = _SAVED_ROOT.split('/outputs/')[0]
 
 def relocate(value):
     value = value.replace(_SAVED_ROOT, str(ROOT)).replace(_SAVED_WORKSPACE, str(WORKSPACE))
+    value = re.sub(r'[^"\s]*/work/UniXNU-marble/package', str(DEVICE / 'package'), value)
     old_obj = str(BUILD / 'xnu/ios-release-obj')
     new_obj = str(XNU_16K_DIR / 'obj')
     old_dev_obj = str(BUILD / 'xnu/ios-obj')
@@ -136,7 +138,7 @@ def compile_source(record, override=None, extra=(), late_init=False, audio_slots
             raise RuntimeError(obj.with_suffix('.log').read_text()[:1200])
         stamp.write_text(signature + '\n')
     if is_late:
-        subprocess.run(['/opt/homebrew/opt/llvm/bin/llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+        subprocess.run([shutil.which('llvm-objcopy') or '/opt/homebrew/opt/llvm/bin/llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
                         '--globalize-symbol=__GLOBAL__sub_I_' + source.name, obj, final_obj], check=True)
         return final_obj
     return obj
@@ -165,7 +167,7 @@ def link(families=('marble-gpu', 'marble-boot'), core=None):
     swap_space.write_bytes(bytes(256))
     subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', *flags, OUT/'abi.o',
                     '-Wl,-sectcreate,__TEXT_EXEC,__swap_end,' + str(swap_space),
-                    '-Wl,-sectalign,__TEXT_EXEC,__swap_end,10',
+                    '-Wl,-sectalign,__TEXT_EXEC,__swap_end,10', '-Wl,-u,_native_resident_record_panic',
                     '-Wl,-force_load,' + str(core or saved('a')),
                     *shlex.split(archives), '-o', OUT/'kernel.unstripped'], cwd=TREE, check=True)
     subprocess.run(['xcrun', 'strip', '-S', OUT/'kernel.unstripped', '-o', OUT/'kernel.native.macho'], check=True)

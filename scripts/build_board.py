@@ -26,6 +26,7 @@ INCLUDES = [PKG/'MarblePkg/Include', SRC/'ArmSmmu4K', SRC/'Ath12kWifi/include',
 
 
 def board_sources():
+    has_display_helpers = False
     for record in sorted(BOOT.glob('*.command.json')):
         old = Path(json.loads(record.read_text())['source'])
         group = old.parent.name
@@ -37,18 +38,21 @@ def board_sources():
         elif group != 'marble':
             source = SRC/group/old.name
         if old.stem == 'NativeLegacyDisplayHelpers':
+            has_display_helpers = True
             source = PKG/old.name
             yield record, source
             continue
         if old.stem == 'MarbleCpuPowerProfile':
             source = PKG/'MarbleCpuSleep.c'
-        if old.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')):
+        if old.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')) or old.stem in ('ArmCpu27', 'MarbleExecutableDirectory27', 'coachz_baseband'):
             continue
         if old.stem == 'MarbleUiPolicy27':
             source = PKG/'runtime/MarbleUiPolicy27.c'
         elif group.endswith(('-runtime', '-display', '-ioav')) or old.stem in ('MarbleSurfaceClock', 'MarbleSystemOS', 'MarbleUiPolicy'):
             continue
         yield record, source
+    if not has_display_helpers:
+        yield None, PKG/'NativeLegacyDisplayHelpers.cpp'
     for name in ('MarbleSsc.c', 'MarbleVideoCc.c', 'MarbleAppsSmmu.c', 'MarbleVideoFirmware.c',
                  'MarbleVideo.cpp', 'MarbleVideoToolbox.cpp'):
         yield None, PKG/name
@@ -98,6 +102,7 @@ def archive_replace(target, objects):
                 stale.append(alt)
         if stale:
             subprocess.run(['ar', 'd', target, *stale], check=True)
+    objects = list({Path(o).name: o for o in objects}.values())
     subprocess.run(['ar', 'rcs', target, *objects], check=True)
 
 

@@ -200,8 +200,11 @@ static void marbleWdsRecover(unsigned now,bool canStart) {
         })) ++native_xigua_recovery[0];
         return;
     }
-    if (!b.closed || !b.closing || b.published || b.error || s.failed ||
-        !mdReleased(s,mwdsSwitching) || native_xigua_service[1] ||
+    const bool clean_start_fail = s.failed && !s.handle && !s.started &&
+        !s.uncertain && b.error == QmRemoteError;
+    if (!b.closed || !b.closing || b.published ||
+        ((b.error || s.failed) && !clean_start_fail) ||
+        (!clean_start_fail && !mdReleased(s,mwdsSwitching)) || native_xigua_service[1] ||
         mwdsReopens>=143 || !bb_cellular_has_time(now,kWdsSetupLeadMs)) return;
     if (!mwdsClosedAt) {
         mwdsClosedAt=now;
@@ -213,10 +216,10 @@ static void marbleWdsRecover(unsigned now,bool canStart) {
         ++native_xigua_recovery[1];
         return;
     }
-    if (!canStart || now-mwdsClosedAt<(mwdsSwitching?500u:3000u)) return;
+    if (!canStart || now-mwdsClosedAt<(mwdsSwitching?500u:(clean_start_fail?10000u:3000u))) return;
     if (!mwdsSwitching) {
         if (native_xigua_abp[11]!=native_xigua_abp[5] || native_xigua_abp[12]) return;
-        if (native_xigua_abp[5]==mwdsReset) {
+        if (native_xigua_abp[5]==mwdsReset && !clean_start_fail) {
             if (!native_xigua_dds[0] || !target || target>2 || target!=s.bound ||
                 (mwdsRestarts>=2 && mwdsCookie==mdCookie(target)) || now-mwdsClosedAt<5000) return;
             // A clean STOP retires the old handle. Require a new modem DDS
@@ -231,6 +234,9 @@ static void marbleWdsRecover(unsigned now,bool canStart) {
         }
     }
     if (mwdsSwitching) { ++native_xigua_dds[20];mwdsSwitching=false; }
+    printf("XIGUA WDS recover: reopen=%u clean_fail=%u err=%d verbose=%u/%d abp=%u\n",
+        mwdsReopens + 1u, unsigned(clean_start_fail), b.error,
+        s.last_reply.verbose_type, s.last_reply.verbose_reason, native_xigua_abp[5]);
     cbq_client_free(&bb_qmux,slot);
     b={};b.admitted=true;b.epoch=bb_native_control.epoch;
     mwdsClosedAt=mwdsMonitorDeadline=mwdsMonitorNext=mwdsStatsDeadline=0;

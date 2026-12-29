@@ -226,7 +226,9 @@ static inline int qm_wds_session_receive(QmWdsSession *s,uint64_t epoch,unsigned
             if (const auto *d=mwds_field(p,n,0x11,4)) {
                 r.verbose_type=cbd_rd16(d);r.verbose_reason=(int16_t)cbd_rd16(d+2);
             }
-            if (mwds_field(p,n,1,4)) return mwds_fail(s,QmMalformed);
+            if (const auto *h=mwds_field(p,n,1,4)) {
+    if (cbd_rd32(h)) return mwds_fail(s,QmMalformed);
+}
         }
         s->pending=false;return mwds_fail(s,QmRemoteError);
     }
