@@ -157,7 +157,7 @@ static int migrateBluetoothGestalt(proc_t process, user_addr_t scratch)
     unsigned qbt = 0;
     if (!PE_parse_boot_argn("qbt", &qbt, sizeof(qbt)) || !qbt)
         return 0;
-    const char *marker = "/private/var/db/marble-bt-gestalt-v1";
+    const char *marker = "/private/var/db/marble-bt-gestalt-v2";
     int error = exists(marker);
     marble_bt_gestalt_status[0] = error;
     if (!error) return 0;

@@ -301,11 +301,26 @@ def pack(kernel, runtime_dir, destination):
     mac = bytearray(hashed.to_bytes(8, 'little')[:6])
     mac[0] = (mac[0] & 0xfe) | 2
     chosen[0]['mac-address-wifi0'] = bytes(mac)
+    bt_hash = 0xcbf29ce484222325
+    for b in b'unixnu-bluetooth' + chosen[0]['unique-chip-id']:
+        bt_hash = ((bt_hash ^ b) * 0x100000001b3) & 0xffffffffffffffff
+    bt_mac = bytearray(bt_hash.to_bytes(8, 'little')[:6])
+    bt_mac[0] = (bt_mac[0] & 0xfe) | 2
+    chosen[0]['mac-address-bluetooth0'] = bytes(bt_mac)
+    product_node[0]['bluetooth-le'] = struct.pack('<I', 1)
     armio = next(node for node in tree[1] if node[0]['name'] == b'arm-io\0')
     intc=next(node for node in armio[1] if node[0]['name']==b'intc\0')
     intc[0]['firmware-awake']=bytes(4)
     armio[1].append(({'name': b'wlan\0', 'compatible': b'qcom,wcn6855\0', 'status': b'okay\0',
                       'local-mac-address': bytes(mac)}, []))
+    bt_node = next((node for node in armio[1] if node[0].get('name') == b'bluetooth\0'), None)
+    if bt_node is None:
+        bt_node = ({'name': b'bluetooth\0'}, [])
+        armio[1].append(bt_node)
+    bt_node[0].update({'device_type': b'bluetooth\0',
+                       'local-mac-address': bytes(bt_mac),
+                       'transport-encoding': struct.pack('<I', 1),
+                       'transport-speed': struct.pack('<I', 3000000)})
     memory = next(node[0] for node in chosen[1] if node[0]['name'] == b'memory-map\0')
     memory['RootDisks'] = bytes(16)
     # Persistent Data is published by MarbleRootDisk using the mailbox UUID

@@ -150,9 +150,8 @@ def finish_kernel(fileset):
     subprocess.run([sys.executable,DEVICE/'scripts/prepare_debug.py','--kernel',fileset,'--output',work/'kernel.release.macho'],check=True)
 
 ANALYSIS_JOBS = {'com.apple.mediaanalysisd', 'com.apple.mediaanalysisd.service',
-                 'com.apple.photoanalysisd',
-                 'com.apple.bluetoothd', 'com.apple.bluetoothuserd',
-                 'com.apple.bluetoothaudiod', 'com.apple.sensorkitd'}
+                 'com.apple.photoanalysisd', 'com.apple.deviceaccessd',
+                 'com.apple.sensorkitd'}
 
 
 def register_posters(cache, files):
@@ -228,6 +227,22 @@ def configure_jobs(data):
             raise ValueError(f'Unexpected board service: {key}')
         cache['LaunchDaemons'][key] = source[key]
     jobs = cache['LaunchDaemons']
+    bt_matches = [k for k, j in jobs.items() if j.get('Label') == 'com.apple.BlueTool']
+    if len(bt_matches) != 1:
+        raise ValueError('Expected one BlueTool launchd job')
+    bt_job = jobs[bt_matches[0]]
+    bt_job.update(Program='/usr/libexec/unixnu-BlueTool',
+                  ProgramArguments=['/usr/libexec/unixnu-BlueTool'],
+                  UserName='root', EnableTransactions=False,
+                  EnablePressuredExit=False, ThrottleInterval=3)
+    btd_matches = [j for j in jobs.values() if j.get('Label') == 'com.apple.bluetoothd']
+    if len(btd_matches) != 1:
+        raise ValueError('Expected one bluetoothd launchd job')
+    btd_argv = btd_matches[0].get('ProgramArguments', [])
+    if not btd_argv or btd_argv[0] not in {'/usr/sbin/bluetoothd', '/usr/libexec/bluetoothd'}:
+        raise ValueError('Unexpected bluetoothd entry point')
+    btd_matches[0].update(Program='/usr/libexec/bluetoothd',
+                          ProgramArguments=['/usr/libexec/bluetoothd', *btd_argv[1:]])
     for label in sorted(ANALYSIS_JOBS):
         key = '/System/Library/LaunchDaemons/' + label + '.plist'
         if jobs.pop(key)['Label'] != label:
@@ -427,6 +442,151 @@ def runtime_build(compiler):
     cache = configure_jobs(files['xpc/launchd.plist'][1])
     from marble_ssh import install_ssh
     install_ssh(files, cache, resigned_added)
+    # Build and stage unixnu-BlueTool, patched 24C101 bluetoothd, and WCN6855 BT firmware.
+    bt_tool_src = DEVICE / 'shared/sources/QcaBluetooth/userland/BlueTool.c'
+    bt_tool = runtime / 'unixnu-BlueTool'
+    subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', IOS_TARGET,
+                    '-fblocks', '-Os', '-Wall', '-Wextra', '-Werror',
+                    bt_tool_src, '-o', bt_tool], check=True)
+    bt_ent_orig = plistlib.loads(subprocess.check_output(
+        ['codesign', '-d', '--xml', '--entitlements', '-', OS_VOLUME / 'usr/sbin/BlueTool'],
+        stderr=subprocess.DEVNULL))
+    bt_reads = 'com.apple.security.exception.sysctl.read-only'
+    bt_ent = dict(bt_ent_orig)
+    bt_ent[bt_reads] = sorted(set(bt_ent_orig.get(bt_reads, ())) |
+                              {'kern.qbt_boot', 'kern.qbt_power_on', 'kern.qbt_firmware'})
+    bt_ent_path = runtime / 'BlueTool.entitlements.plist'
+    bt_ent_path.write_bytes(plistlib.dumps(bt_ent))
+    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE),
+                    '--identifier', 'com.apple.BlueTool', '--entitlements', bt_ent_path,
+                    bt_tool], check=True)
+    bt_tool_cdhash = sign_binary_check = None
+    btd_src = OS_VOLUME / 'usr/sbin/bluetoothd'
+    btd_img = bytearray(btd_src.read_bytes())
+    btd_expected_sha = '8b20ab44a337fe5565509cee6704beaf98e0231aed6fd7597386a372dc3cb33b'
+    if hashlib.sha256(btd_img).hexdigest() != btd_expected_sha:
+        raise ValueError('Unexpected 24C101 bluetoothd SHA-256')
+    def _bt_branch(source, target, link=False):
+        delta = target - source
+        if delta % 4 or not -(1 << 27) <= delta < (1 << 27):
+            raise ValueError('Invalid AArch64 branch')
+        return (0x94000000 if link else 0x14000000) | ((delta >> 2) & 0x03ffffff)
+
+    def _bt_adrp(source, target, reg):
+        pages = (target >> 12) - (source >> 12)
+        if not -(1 << 20) <= pages < (1 << 20):
+            raise ValueError('Invalid AArch64 page displacement')
+        pages &= 0x1fffff
+        return 0x90000000 | ((pages & 3) << 29) | ((pages >> 2) << 5) | reg
+
+    if struct.unpack_from('<HH', btd_img, 0xc326d2) != (0x0c5b, 0x1208):
+        raise ValueError('Unexpected 24C101 Write Default Erroneous Data Reporting descriptor')
+    bt_entry, bt_cave = 0x32f438, 0x32f474
+    bt_cap, bt_chain_ctx, bt_chain_next = 0xcc295a, 0xc3f6f0, 0x3dcf84
+    bt_pre_stop, bt_guard = 0x30d648, bt_cave + 36
+    bt_empty_delta = (bt_pre_stop - 4) - (bt_guard + 4)
+    if bt_empty_delta % 4 or not -(1 << 20) <= bt_empty_delta < (1 << 20):
+        raise ValueError('Invalid 24C101 H4 pre-stop branch')
+    bt_orig_cave = (0x528005c1, 0x97f37932, 0x34000140, 0xf0003760, 0x91276000,
+                    0x97f37726, 0x528005c0, 0x97f37d53, 0xaa0003f4,
+                    0x52800201, 0x9417a5d0, 0x35000120)
+    bt_new_cave = (
+        _bt_adrp(bt_cave, bt_cap, 8),
+        0x39400108 | ((bt_cap & 0xfff) << 10),
+        0x36180068,
+        0xD100C3FF,
+        _bt_branch(bt_cave + 16, bt_entry + 4),
+        _bt_adrp(bt_cave + 20, bt_chain_ctx, 8),
+        0xf9400100 | (((bt_chain_ctx & 0xfff) // 8) << 10),
+        0xd50323ff,
+        _bt_branch(bt_cave + 32, bt_chain_next),
+        0xf9403100,
+        0xb4000000 | (((bt_empty_delta >> 2) & 0x7ffff) << 5),
+        _bt_branch(bt_guard + 8, bt_pre_stop + 4),
+    )
+    bt_ext_cap, bt_ext_cave = 0xcc2948 + 37, 0x566e00
+    bt_ext_orig = (0x900023a8, 0x9115a908, 0x900023e9, 0x91055929, 0x7100029f, 0x90001eca)
+    bt_ext_new = (
+        _bt_adrp(bt_ext_cave, bt_ext_cap, 8),
+        0x39400108 | ((bt_ext_cap & 0xfff) << 10),
+        0x121b0508,
+        0x7101811f,
+        0x1a9f17e0,
+        0xd65f03c0,
+    )
+    bt_comp_cave, bt_scan_flag, bt_init_flag = 0x331f04, 0xc4cca7, 0xc46f7a
+    bt_comp_orig = (0x52800808, 0xa90023f7, 0xd0003760, 0x9116dc00, 0x97f36c83,
+                    0x528005c0, 0x97f372b0, 0xaa0003f6, 0x52800001, 0x94179b2d,
+                    0x340001e0, 0x97f372d6)
+    bt_comp_new = (
+        0x394096e8,
+        0x121b0509,
+        0x7101813f,
+        0x1a9f17e9,
+        _bt_adrp(bt_comp_cave + 16, bt_scan_flag, 10),
+        0x39000149 | ((bt_scan_flag & 0xfff) << 10),
+        0x121b0908,
+        0x7103811f,
+        0x1a9f17e8,
+        _bt_adrp(bt_comp_cave + 36, bt_init_flag, 10),
+        0x39000148 | ((bt_init_flag & 0xfff) << 10),
+        _bt_branch(bt_comp_cave + 44, 0x331f68),
+    )
+    bt_init_cave = 0x566e18
+    bt_init_orig = (0xfd45e940, 0x9a881128, 0xbd0023e0, 0xf80243e8, 0xd0ffd4c0, 0x91000000)
+    bt_init_new = (
+        _bt_adrp(bt_init_cave, bt_ext_cap, 8),
+        0x39400108 | ((bt_ext_cap & 0xfff) << 10),
+        0x121b0908,
+        0x7103811f,
+        0x1a9f17e0,
+        _bt_branch(bt_init_cave + 20, 0x39e574),
+    )
+    btd_patches = (
+        (0x5181CC, 0xB0002A60, _bt_branch(0x5181CC, 0x5181EC)),
+        (0x5181FC, 0x5280FA01, 0x52800001),
+        (0x51820C, 0x52808014, _bt_branch(0x51820C, 0x51A400)),
+        (bt_entry, 0xD100C3FF, _bt_branch(bt_entry, bt_cave)),
+        (bt_pre_stop, 0xf9403100, _bt_branch(bt_pre_stop, bt_guard)),
+        (bt_cave - 4, 0x52800040, _bt_branch(bt_cave - 4, 0x32f4a4)),
+        *((bt_cave + i * 4, o, r) for i, (o, r) in enumerate(zip(bt_orig_cave, bt_new_cave, strict=True))),
+        (0x566d44, 0x370003c0, _bt_branch(0x566d44, 0x566dbc)),
+        (0x566de0, 0xd73f0910, _bt_branch(0x566de0, bt_ext_cave, link=True)),
+        (0x566dfc, 0x34000280, _bt_branch(0x566dfc, 0x566e4c)),
+        *((bt_ext_cave + i * 4, o, r) for i, (o, r) in enumerate(zip(bt_ext_orig, bt_ext_new, strict=True))),
+        (0x331f00, 0x34000340, 0xD503201F),
+        *((bt_comp_cave + i * 4, o, r) for i, (o, r) in enumerate(zip(bt_comp_orig, bt_comp_new, strict=True))),
+        *((bt_init_cave + i * 4, o, r) for i, (o, r) in enumerate(zip(bt_init_orig, bt_init_new, strict=True))),
+        (0x65ad08, 0x97f50e1b, _bt_branch(0x65ad08, bt_init_cave, link=True)),
+        (0x65ad1c, 0x120002a0, _bt_branch(0x65ad1c, bt_ext_cave, link=True)),
+    )
+    for off, orig_ins, new_ins in btd_patches:
+        if struct.unpack_from('<I', btd_img, off)[0] != orig_ins:
+            raise ValueError(f'Unexpected bluetoothd instruction at {off:#x}')
+        struct.pack_into('<I', btd_img, off, new_ins)
+    btd_out = runtime / 'bluetoothd'
+    btd_out.write_bytes(btd_img)
+    btd_out.chmod(0o755)
+    btd_ent_bytes = subprocess.check_output(
+        ['codesign', '-d', '--xml', '--entitlements', '-', btd_src],
+        stderr=subprocess.DEVNULL)
+    btd_ent_path = runtime / 'bluetoothd.entitlements.plist'
+    btd_ent_path.write_bytes(btd_ent_bytes)
+    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE),
+                    '--identifier', 'com.apple.bluetoothd', '--entitlements', btd_ent_path,
+                    btd_out], check=True)
+    files['bin/unixnu-BlueTool'] = (0o755, bt_tool.read_bytes())
+    files['bin/bluetoothd'] = (0o755, btd_out.read_bytes())
+    bt_fw_dir = INPUTS / 'firmware/bluetooth'
+    bt_fw_count = 0
+    for fw_file in sorted(bt_fw_dir.iterdir()):
+        if fw_file.is_file():
+            files['firmware/qca/' + fw_file.name] = (0o644, fw_file.read_bytes())
+            bt_fw_count += 1
+    print(f'Staged Bluetooth userspace (unixnu-BlueTool, bluetoothd) + {bt_fw_count} firmware files', flush=True)
+    boot_bt = runpy.run_path(str(SDK/'tree/scripts/build-boot-runtime.py'))
+    for bt_bin in (bt_tool, btd_out):
+        resigned_added.add(bytes.fromhex(boot_bt['verified_cdhash'](bt_bin)))
     info['poster_providers'] = register_posters(cache, files)
     path = runtime/'launchd.plist'
     path.write_bytes(plistlib.dumps(cache,sort_keys=False))
