@@ -55,7 +55,7 @@ def board_sources():
         yield record, source
     if not has_display_helpers:
         yield None, PKG/'NativeLegacyDisplayHelpers.cpp'
-    for name in ('MarblePerfHud.cpp', 'MarbleSsc.c', 'MarbleVideoCc.c', 'MarbleAppsSmmu.c', 'MarbleVideoFirmware.c',
+    for name in ('MarbleFlashlight.cpp', 'MarblePerfHud.cpp', 'MarbleSsc.c', 'MarbleVideoCc.c', 'MarbleAppsSmmu.c', 'MarbleVideoFirmware.c',
                  'MarbleVideo.cpp', 'MarbleVideoToolbox.cpp'):
         yield None, PKG/name
     yield None, LINUX/'iris_vpu_buffer.c'

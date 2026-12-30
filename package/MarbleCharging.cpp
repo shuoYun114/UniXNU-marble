@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOLib.h>
 #include "MarbleWifi.h"
+#include "MarbleFlashlight.h"
 extern "C" {
 bool marble_adsp_prepare(void);
 void marble_adsp_start(void);
@@ -14,6 +15,9 @@ void native_marble_charging_start(void) {
     if (!marble_adsp_prepare()) return;
     if (marble_ssc_enable_capture && &marble_slpi_firmware && marble_slpi_firmware) marble_ssc_enable_capture();
     marble_battery_probe();
+#if defined(MARBLE_IOS27)
+    native_marble_flashlight_start();
+#endif
     marble_adsp_start();
 }
 unsigned native_marble_charging_report(char *out,unsigned cap) {

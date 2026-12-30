@@ -10,6 +10,7 @@
 #include <libkern/c++/OSData.h>
 #include <Protocol/RootStage.h>
 #include <kern/clock.h>
+#include "MarbleFlashlight.h"
 #include "MarbleUsbHealth.h"
 
 extern "C" void native_resident_configure(uint64_t);
@@ -286,6 +287,9 @@ static void returnOnBootCpu(void *sender)
   native_runtime_usb_stop();
   native_marble_buttons_restore();
   native_marble_haptics_restore();
+#if defined(MARBLE_IOS27)
+  native_marble_flashlight_quiesce();
+#endif
   if (native_marble_adreno_stop()) psci(0x84000009);
   native_marble_gmu_stop();
   native_resident_return();
@@ -298,6 +302,9 @@ void native_resident_configure(uint64_t address)
 
 extern "C" __attribute__((used)) void native_resident_panic_return(void)
 {
+#if defined(MARBLE_IOS27)
+  native_marble_flashlight_quiesce();
+#endif
   marble_panic_save();
   if (native_marble_panic_display) native_marble_panic_display();
   // The firmware USB CPU owns its controller and watchdog independently.

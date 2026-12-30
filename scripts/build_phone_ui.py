@@ -14,6 +14,7 @@ def build_phone_ui_dylib(out_dir: Path, bundle: Path, sdk: str) -> Path:
         '-isysroot', sdk,
         '-O2', '-Wall', '-Wextra', '-Werror', '-fno-objc-arc', '-dynamiclib',
         '-I', DEVICE / 'package',
+        '-DMARBLE_TORCH=1',
         f"-DMARBLE_DISPLAY_RADIUS={display_layout()['corner_radius_points']}",
         DEVICE / 'package/MarblePhoneUI.m',
         DEVICE / 'package/MarbleIdlePolicy.m',
