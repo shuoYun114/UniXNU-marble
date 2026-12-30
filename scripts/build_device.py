@@ -385,7 +385,7 @@ def runtime_build(compiler):
     if not hal.is_dir():
         raise FileNotFoundError(hal)
     for path in hal.rglob('*'):
-        if path.is_file() and path.relative_to(hal).parts[0] != 'BTAudioHALPlugin.driver':
+        if path.is_file():
             files['wired-hal/'+str(path.relative_to(hal))] = (path.stat().st_mode & 0o777, path.read_bytes())
     required = {
         'bin/marble-cellular', 'bin/unixnu-wpa_supplicant',
