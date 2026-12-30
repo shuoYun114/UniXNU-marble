@@ -14,10 +14,6 @@ on:
         description: Preferred Xcode version on macos-26 (auto-falls back to installed Xcode if absent)
         required: false
         default: "26.6"
-      unixnu_ref:
-        description: UniXNU/UniXNU ref to build against
-        required: false
-        default: main
 
 permissions:
   contents: read
@@ -37,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out device repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate TOML, JSON, and Python syntax
         run: |
@@ -99,19 +95,10 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 360
     steps:
-      - name: Check out UniXNU
-        uses: actions/checkout@v4
-        with:
-          repository: UniXNU/UniXNU
-          ref: ${{ inputs.unixnu_ref }}
-          path: unixnu
-          submodules: recursive
-          persist-credentials: false
-
       - name: Check out marble device repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: device
+          path: work/UniXNU-marble
           submodules: recursive
           persist-credentials: false
 
@@ -132,7 +119,7 @@ jobs:
           DEVELOPER_DIR="$dev_dir" xcodebuild -version
 
       - name: Run macOS-only marble host tests
-        working-directory: device
+        working-directory: work/UniXNU-marble
         run: |
           for t in \
             scripts/tests/check_marble_charge_source.py \
@@ -149,7 +136,8 @@ jobs:
       - name: Install host tools
         if: inputs.build_kernel == true
         run: |
-          brew install llvm lld mtools dtc cmake ninja pkgconf bison rustup zstd openssl@3 blacktop/tap/ipsw
+          brew install llvm lld mtools dtc cmake ninja pkgconf bison rustup zstd openssl@3
+          brew install --formula blacktop/tap/ipsw
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
@@ -158,15 +146,20 @@ jobs:
             echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
           fi
 
-      - name: Configure marble_defconfig and build kernel
+      - name: Stage matched UniXNU stack and build marble kernel
         id: kernel
         if: inputs.build_kernel == true
-        working-directory: unixnu
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          ln -sfn "$GITHUB_WORKSPACE/device/profiles/os/kernel" profiles/os/kernel
-          ./unixnu defconfig marble_defconfig -D "$GITHUB_WORKSPACE/device"
+          DEVICE="$GITHUB_WORKSPACE/work/UniXNU-marble"
+          STACK_ROOT="$RUNNER_TEMP/marble-stack"
+          python3 "$DEVICE/scripts/prepare_sources.py" --output "$STACK_ROOT"
+          STACK="$STACK_ROOT/stack"
+          mkdir -p "$STACK/profiles/os"
+          ln -sfn "$DEVICE/profiles/os/kernel" "$STACK/profiles/os/kernel"
+          cd "$STACK"
+          ./unixnu defconfig marble_defconfig -D "$DEVICE"
           ./unixnu status --json
           ./unixnu build kernel
 
@@ -175,7 +168,7 @@ jobs:
         if: always() && inputs.build_kernel == true
         run: |
           mkdir -p "$RUNNER_TEMP/public-logs"
-          find "$GITHUB_WORKSPACE/unixnu/out" -type f -name '*.log' -print0 2>/dev/null | \
+          find "$RUNNER_TEMP/marble-stack/stack/out" -type f -name '*.log' -print0 2>/dev/null | \
             while IFS= read -r -d '' f; do
               cp "$f" "$RUNNER_TEMP/public-logs/$(basename "$f")"
             done
@@ -183,7 +176,7 @@ jobs:
 
       - name: Upload text build logs
         if: always() && inputs.build_kernel == true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: marble-kernel-logs-${{ github.run_attempt }}
           path: ${{ runner.temp }}/public-logs/*.log
@@ -193,4 +186,4 @@ jobs:
       - name: Clean proprietary IPSW and Apple caches
         if: always()
         run: |
-          rm -rf "$GITHUB_WORKSPACE/unixnu/out/ipsw" "$GITHUB_WORKSPACE/unixnu/out/feeds" "$GITHUB_WORKSPACE/device/.cache"
+          rm -rf "$RUNNER_TEMP/marble-stack" "$GITHUB_WORKSPACE/outputs" "$GITHUB_WORKSPACE/work/UniXNU-marble/.cache"
