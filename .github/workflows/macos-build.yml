@@ -1,0 +1,196 @@
+name: Marble CI & macOS Kernel Build
+
+on:
+  push:
+    branches: [os27, os27-merged, main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_kernel:
+        description: Run macOS 26 UniXNU kernel build for marble_defconfig
+        type: boolean
+        default: true
+      xcode:
+        description: Preferred Xcode version on macos-26 (auto-falls back to installed Xcode if absent)
+        required: false
+        default: "26.6"
+      unixnu_ref:
+        description: UniXNU/UniXNU ref to build against
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: marble-ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  host-tests:
+    name: Host tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out device repository
+        uses: actions/checkout@v4
+
+      - name: Validate TOML, JSON, and Python syntax
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, py_compile, tomllib
+          root = pathlib.Path('.')
+          for name in ('board.toml', 'porting.toml', 'feeds.toml', 'profiles/os/kernel/profile.toml'):
+              p = root / name
+              if p.is_file():
+                  tomllib.loads(p.read_text())
+          for name in ('profiles/system.json', 'patches/XnuPrelink/kernel/fileset-kernel-symbols.json'):
+              p = root / name
+              if p.is_file():
+                  json.loads(p.read_text())
+          for p in sorted(root.glob('scripts/*.py')):
+              py_compile.compile(str(p), doraise=True)
+          installer = root / 'apps/Installer/build.py'
+          if installer.is_file():
+              py_compile.compile(str(installer), doraise=True)
+          print('TOML, JSON, and Python syntax checks passed.')
+          PY
+
+      - name: Run Python host regression tests
+        run: |
+          for t in \
+            scripts/test_marble_debug.py \
+            scripts/test_marble_metal_link.py \
+            scripts/test_marble_sources.py \
+            scripts/test_native_usb_physmap.py \
+            scripts/test_root_display_handoff.py \
+            scripts/test_root_usb_reboot.py \
+            scripts/test_root_usb_reconnect.py \
+            scripts/test_root_usb_watchdog.py \
+            scripts/tests/check_marble_display_features.py \
+            scripts/tests/check_qbt_power_reopen.py; do
+            echo "==> $t"
+            python3 -B "$t"
+          done
+
+      - name: Run C++ ASan/UBSan host tests
+        run: |
+          mkdir -p /tmp/marble-host-tests
+          for src in \
+            package/tests/marble_torch.cpp \
+            package/tests/marble_stock_als.cpp \
+            package/tests/marble_motion26.cpp \
+            package/tests/marble_sensor_hid.cpp \
+            package/tests/button_report_queue.cpp; do
+            exe="/tmp/marble-host-tests/$(basename "${src%.cpp}")"
+            echo "==> $src"
+            g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -I package "$src" -o "$exe"
+            "$exe"
+          done
+
+  macos-build:
+    name: macOS 26 tests & UniXNU kernel build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 360
+    steps:
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: unixnu
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out marble device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          preferred="/Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer"
+          if [ -d "$preferred" ]; then
+            dev_dir="$preferred"
+          elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+            dev_dir="/Applications/Xcode.app/Contents/Developer"
+          else
+            first=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1)
+            [ -n "$first" ] || { echo "::error::No Xcode installation found"; exit 1; }
+            dev_dir="$first/Contents/Developer"
+          fi
+          echo "DEVELOPER_DIR=$dev_dir" >> "$GITHUB_ENV"
+          echo "Selected DEVELOPER_DIR=$dev_dir"
+          DEVELOPER_DIR="$dev_dir" xcodebuild -version
+
+      - name: Run macOS-only marble host tests
+        working-directory: device
+        run: |
+          for t in \
+            scripts/tests/check_marble_charge_source.py \
+            scripts/tests/check_marble_cpu_dvfs_policy.py \
+            scripts/tests/check_marble_display_power.py \
+            scripts/tests/check_marble_gpu_idle_policy.py \
+            scripts/tests/check_marble_ssc_protocol.py \
+            scripts/tests/check_marble_ufs.py \
+            scripts/tests/check_retained_sleep_asm.py; do
+            echo "==> $t"
+            python3 -B "$t"
+          done
+
+      - name: Install host tools
+        if: inputs.build_kernel == true
+        run: |
+          brew install llvm lld mtools dtc cmake ninja pkgconf bison rustup zstd openssl@3 blacktop/tap/ipsw
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d "$(brew --prefix rustup)/bin" ]; then
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Configure marble_defconfig and build kernel
+        id: kernel
+        if: inputs.build_kernel == true
+        working-directory: unixnu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ln -sfn "$GITHUB_WORKSPACE/device/profiles/os/kernel" profiles/os/kernel
+          ./unixnu defconfig marble_defconfig -D "$GITHUB_WORKSPACE/device"
+          ./unixnu status --json
+          ./unixnu build kernel
+
+      - name: Collect text build logs only
+        id: logs
+        if: always() && inputs.build_kernel == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/public-logs"
+          find "$GITHUB_WORKSPACE/unixnu/out" -type f -name '*.log' -print0 2>/dev/null | \
+            while IFS= read -r -d '' f; do
+              cp "$f" "$RUNNER_TEMP/public-logs/$(basename "$f")"
+            done
+          ls -lh "$RUNNER_TEMP/public-logs" || true
+
+      - name: Upload text build logs
+        if: always() && inputs.build_kernel == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: marble-kernel-logs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Clean proprietary IPSW and Apple caches
+        if: always()
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/unixnu/out/ipsw" "$GITHUB_WORKSPACE/unixnu/out/feeds" "$GITHUB_WORKSPACE/device/.cache"
