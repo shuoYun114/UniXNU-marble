@@ -12,7 +12,7 @@ static inline bool marblePdcActivate(const cbq_result &r,const uint8_t *sdu) {
 }
 
 namespace marble_pdc {
-constexpr uint32_t kPendingMs=5000,kRepeatMs=15000;
+constexpr uint32_t kPendingMs=5000,kRepeatMs=60000;
 struct Message {
     uint8_t fields[64],length,tokenOffset;
     bool decode(const uint8_t *p,unsigned n) {

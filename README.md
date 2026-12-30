@@ -1,58 +1,91 @@
-# marble 开发指南
+# UniXNU Marble · os27
 
-设备为 Redmi Note 12 Turbo 或 POCO F5，平台 SM7475，GPU Adreno 725。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal) 使用 `os27` 分支。开发版采用 RootStage 常驻 USB，固件占用亲和编号 `0x100` 的核心，XNU 使用七核。
+**English** · [繁體中文](README.zh-Hant.md)
 
-设备上游为 [UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)。对照 Xiaomi 13 的 iOS 驱动时使用 `upstream/main`，本地源码位于 `work/upstream/UniXNU-fuxi`。Adreno 740 的图形与显示实现可供对照，marble 使用 SM7475 的硬件配置。上游版本记录见 [upstream_revisions.json](upstream_revisions.json)。
+Experimental `os27` port for **Redmi Note 12 Turbo / POCO F5** (`marble`, Snapdragon SM7475, Adreno 725). This repository tracks the `os27` branch together with the companion [NativeMetal (`os27`)](https://github.com/FoXLinne/NativeMetal) repository. Development builds use RootStage2 resident USB, with firmware occupying affinity `0x100` and XNU running on 7 cores.
 
-在设备仓配置 Git 远程时执行以下命令。
+## Acknowledgements & Credits
+
+**Special thanks to [FoXLinne](https://github.com/FoXLinne) (`kaedehoshimi`) and the upstream [UniXNU](https://github.com/UniXNU) project for building the entire core Marble `os27` port.** Almost every subsystem in this repository—including 7-core XNU bring-up, 16 KiB pages, UEFI/RootStage2 resident USB, UFS, 4-layer 120 Hz DPU scanout with Metal video routing, Adreno 725 + NativeMetal (AIR v13), WCN6855 Wi-Fi + key-only SSH, base Qualcomm baseband/`unixnu-xigua` integration, AudioReach/AW88263/haptics, SLPI/power/sleep, D83 migration and runtime services, and persistent boot logs—is upstream work by **FoXLinne** (`FoXLinne/UniXNU-marble` up to `8013d50c` and `FoXLinne/NativeMetal` `os27` `fdc726f`), referencing [UniXNU/UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi).
+
+This fork (`sing0626`) simply maintains a small set of targeted additions on top of FoXLinne's foundation. Upstream provenance is recorded in [upstream_revisions.json](upstream_revisions.json), [source_origins.json](source_origins.json), and [porting.toml](porting.toml).
 
 ```sh
 git remote add upstream https://github.com/UniXNU/UniXNU-fuxi.git
 git fetch --no-tags upstream
 ```
 
-## 构建
+## Current Progress & Attribution
 
-在工作区根目录执行以下命令。
+### Upstream Baseline (by FoXLinne / `kaedehoshimi`)
+
+| Subsystem | Upstream implementation |
+| --- | --- |
+| CPU & memory | 7-core XNU (firmware reserves affinity `0x100`), 16 KiB pages, `memory-outside=1`, Apps SMMU (`ArmSmmu4K`) |
+| Boot & USB | UEFI + DarwinBoot + RootStage2 resident USB (`rootstage-runtime-usb=3`), persistent `boot_b` layout |
+| Storage | `MarbleUfs.cpp` and `MarbleRootDisk.cpp` with separate root and persistent Data volumes (`profiles/storage.json`) |
+| Display | `1080 × 2400` 120 Hz DPU 4-layer composition (`VIG0`–`VIG3`, `LM0`), BGRA / UBWC4 BGRA / `l10r` / `RGhA`, VBlank latching (`72878a6d`), unsupported video planes routed through Metal (`7d0285f9`) |
+| GPU | Adreno 725 + GMU, DCVS (`312ac1de`), fragment progress tracking and host-page aligned GPU mappings (`41d46acb`), NativeMetal `os27` (`fdc726f`) with AIR v13 persistent shader cache |
+| Wi-Fi & SSH | WCN6855 Wi-Fi (`marble-wifi=4`, `marble-wlan-batch=1`), signal reporting and local network identity (`654b9e62`), key-only SSH (`14d56d51`) |
+| Cellular base | `QcomBaseband-marble` and `unixnu-xigua` integration (`marble-modem=1`, `marble-online=1`, `marble-ipa-stage=98`), QRTR/IPA data and voice plumbing |
+| Audio & haptics | AudioReach, AW88263 speakers, mic, voice call path, tuned speaker processing and haptic playback (`03f538cf`) |
+| Sensors & power | SLPI, sensor registry, HID, auto-brightness, charging, battery telemetry, and sleep (`marble-power=1`, `marble-sleep=1`) |
+| System & diagnostics | D83 platform migration (`444018a6`), runtime services (`14d56d51`), truncated IPA rejection (`94099cdc`), persistent boot logs and resident capture (`4bff6909`) |
+
+### Fork Additions (by `sing0626`)
+
+Only the following 6 targeted commits and the catalog record are added by this fork on top of FoXLinne's `8013d50c`:
+
+- **Qualcomm A/B slot switcher (`4e0a1c81`)**: Exact Qualcomm A/B slot switching (`b -> a`) with sysctl (`MarbleSlotCore.h`, `MarbleSlotCtl.inc`, `MarbleUfs.cpp`).
+- **Native cold reboot (`99d22e55`)**: Added `native_marble_reboot_cold` in `package/RuntimeUsb.cpp` for dual-boot reset handling.
+- **5G SA NAS & CMHK D83 carrier overlay (`38ef9743`)**: Added `patches/modem/marble-sa-nas.patch`, CMHK D83 carrier overlay, and modem trial directory permissions (`MarbleManifestProbe.inc`, `MarbleMetal.c`).
+- **Bluetooth early address & `qbt` probe (`f09c5b4a`)**: Early Bluetooth address publication, `qbt=1` probe in `board.toml`, and MobileGestalt migration in `MarbleSetupPolicy.c` (Bluetooth remains under active development; older dev docs noted `bluetooth=0`).
+- **IPA staging fix (`39a72023`)**: Stage IPAs in shared `/private/var/tmp` with `no-sandbox` entitlement (`apps/Installer/Staging.m`, `build.py`, `main.m`).
+- **24B119 D83 kernel prelink symbols (`90130735`)**: Added 9 verified 24B119 D83 kernel symbols to `XnuPrelink/kernel/fileset-kernel-symbols.json`.
+- **Porting record (`porting.toml`)**: Structured 14-area UniXNU porting record validated against upstream `scripts/porting-record.py`.
+
+## Build
+
+Run from the workspace root:
 
 ```sh
 ./marble build
 ./marble
 ```
 
-| 路径 | 用途 |
+| Path | Purpose |
 | --- | --- |
-| `work/UniXNU-marble` | 设备代码、板级配置、固件及补丁 |
-| `work/upstream/NativeMetal` | Metal、AIR、IR3、PM4 与 XNU 提交代码 |
-| `outputs/UniXNU_marble/inputs` | 本机内核 SDK、系统卷、固件、设备身份和运行资源 |
-| `outputs/UniXNU_marble/build` | 编译中间文件、着色器缓存、打包目录 |
-| `outputs/UniXNU_marble/development/marble.img` | Fastboot 启动与刷写镜像 |
-| `outputs/UniXNU_marble/development/kernel.macho` | 同版内核，供符号解析与故障定位 |
-| `outputs/UniXNU_marble/development/image.json` | 镜像、启动参数、系统卷和硬件信息 |
+| `work/UniXNU-marble` | Device code, board config, firmware, and patches |
+| `work/upstream/NativeMetal` | Metal, AIR, IR3, PM4, and XNU submission code |
+| `outputs/UniXNU_marble/inputs` | Local kernel SDK, system volumes, firmware, device identity, and runtime resources |
+| `outputs/UniXNU_marble/build` | Intermediate build outputs, shader caches, and staging directory |
+| `outputs/UniXNU_marble/development/marble.img` | Fastboot boot and flash image |
+| `outputs/UniXNU_marble/development/kernel.macho` | Matching kernel for symbolication and debugging |
+| `outputs/UniXNU_marble/development/image.json` | Image, boot args, system volume, and hardware manifest |
 
-### 本机输入
+### Local Inputs
 
-构建主机使用 macOS、Xcode 与 iPhoneOS SDK、Python 3.11 或以上、Homebrew LLVM、LLD、dtc、mtools、Rust 1.98.0 和 rust-src。USB 工具使用工作区 `tools/marble-build/venv`、libusb 与 Android Platform Tools。构建依赖设备配套输入，克隆两个代码仓后需配置下列本机资源。
+Building requires macOS, Xcode with iPhoneOS SDK, Python 3.11+, Homebrew LLVM, LLD, `dtc`, `mtools`, Rust 1.98.0, and `rust-src`. USB tools use workspace `tools/marble-build/venv`, `libusb`, and Android Platform Tools. Supply the following locally under `outputs/UniXNU_marble/inputs`:
 
-| inputs 下的路径 | 内容 |
+| Path under `inputs/` | Contents |
 | --- | --- |
-| `sdk/` | XNU 源码与发布构建树、导出表、内核集合、板级编译记录、传感器注册表 |
-| `kernel/` | XNU 的 `core.a` 与板级初始静态库 |
-| `system/ipsw/` | 系统磁盘、设备树与系统信任缓存 |
-| `system/os`、`system/cryptex` | 指向挂载卷根目录的链接 |
-| `system/libraries.json`、`system/dyld-pins.json` | 系统 Metal 库索引与动态链接缓存数据 |
-| `runtime/` | 配套的 `runtime.gpuaddon`、`owner.trustcache`、`report.json` |
-| `mesa-source`、`mesa-build`、`mesa-host` | Mesa 源码、设备编译库与主机编译库 |
-| `firmware/` | `uefi/` 内的引导程序、`adsp2.mbn` 和 `slpi2.mbn` |
-| `board.json`、`identity.adt` | 安装数据与本机身份 |
+| `sdk/` | XNU source and build tree, export tables, kernel collections, board build logs, sensor registry |
+| `kernel/` | XNU `core.a` and initial board static libraries |
+| `system/ipsw/` | System disk, device tree, and system trust cache |
+| `system/os`, `system/cryptex` | Links to mounted volume roots |
+| `system/libraries.json`, `system/dyld-pins.json` | System Metal library index and dyld cache metadata |
+| `runtime/` | Matching `runtime.gpuaddon`, `owner.trustcache`, and `report.json` |
+| `mesa-source`, `mesa-build`, `mesa-host` | Mesa source, device build, and host build |
+| `firmware/` | Bootloader under `uefi/`, `adsp2.mbn`, and `slpi2.mbn` |
+| `board.json`, `identity.adt` | Installation metadata and device identity |
 
-蜂窝组件使用 `work/upstream/QcomBaseband-marble` 与 `work/upstream/unixnu-xigua`。语音校准来自 `cache/marble-voice-local/packs`，界面设备树来自 `cache/device-identity/d37`。设备专属输入、签名材料与调试日志存放在本机。
+Cellular builds also use `work/upstream/QcomBaseband-marble` and `work/upstream/unixnu-xigua`. Voice calibration comes from `cache/marble-voice-local/packs`, and UI device tree inputs from `cache/device-identity/d37`. Device-specific inputs, signing materials, and debug logs remain local.
 
-## 启动与刷写
+## Boot & Flashing
 
-`./marble bootloader` 通过 RootStage2 协议发送 `reboot-bootloader`，识别匹配的引导加载器 Fastboot 后输出序列号。设备处于引导加载器 Fastboot 时可执行 `./marble boot` 临时启动。
+`./marble bootloader` sends `reboot-bootloader` over the RootStage2 protocol and prints the matched bootloader Fastboot serial. When in Fastboot, run `./marble boot` for a temporary boot.
 
-持久启动使用 B 槽。以下命令覆盖 `boot_b` 并激活 B 槽，要求设备已安装配套系统卷与 Data 卷。请在工作区根目录执行，使用引导加载器显示的硬件序列号。
+Persistent booting uses slot `b`. The following commands overwrite `boot_b` and activate slot `b` (requires matching installed system and Data volumes):
 
 ```sh
 ./marble bootloader
@@ -62,32 +95,20 @@ fastboot -s "$serial" set_active b &&
 fastboot -s "$serial" reboot
 ```
 
-## 设备配置
+## Configuration & Graphics Driver
 
-[board.toml](board.toml) 定义设备树、启动参数和分区容量。[系统清单](profiles/system.json) 定义运行系统版本及磁盘资源，[内核配置](profiles/os/kernel/profile.toml) 定义内核 ABI、工具链部署目标及预链接输入。[存储配置](profiles/storage.json) 记录已安装 Data 卷的身份与容量。
+- [board.toml](board.toml) defines the device tree, boot arguments, and partition sizes.
+- [porting.toml](porting.toml) tracks structured subsystem status and upstream vs. fork attribution.
+- [profiles/system.json](profiles/system.json) defines the runtime OS version and disk resources; [profiles/os/kernel/profile.toml](profiles/os/kernel/profile.toml) defines kernel ABI, deployment target, and prelink inputs; [profiles/storage.json](profiles/storage.json) records the installed Data volume identity and size.
+- [scripts/build_device.py](scripts/build_device.py) compiles board drivers, audio/baseband bindings, IOKit services, NativeMetal, and UI libraries, and assembles runtime services and wallpapers.
 
-[构建入口](scripts/build_device.py) 编译板级驱动、音频和基带绑定、IOKit 服务、NativeMetal 及界面库，组装系统服务与壁纸。打包器写入 RootStage、内核、设备树、ADSP、SLPI、运行资源和系统卷映射。内核 SDK 与运行系统分别按各自的配置读取。
+Display composition uses the layer validation and frame-sync logic from [GopFramebuffer `94af491`](https://github.com/UniXNU/GopFramebuffer/commit/94af491). SM7475 drives `VIG0`–`VIG3`, `LM0`, video-mode vsync interrupts, and twelve 32 MiB mapping slots, supporting BGRA, UBWC4 BGRA, `l10r`, and `RGhA` (with YUV conversion handled in Metal). NativeMetal clears stale pairs via `UBW0` on rotated writes, preserves prior frames on partial draws, and shares AIR source and cache format v13 between host precompiler and device driver.
 
-| 子系统 | 开发版配置 |
-| --- | --- |
-| 显示与图形 | 1080 × 2400 面板、120 Hz、DPU、BGRA、UBWC、NativeMetal、系统 AIR 预编译缓存 |
-| 音频与触感 | AudioReach、AW88263 扬声器、麦克风、通话链路和触感服务 |
-| 网络 | WCN6855 Wi-Fi、认证服务、基带、IPA、蜂窝数据及语音 |
-| 传感器与电源 | SLPI、传感器注册表、HID、自动亮度、充电和休眠 |
-| 系统界面 | 屏幕几何、灵动岛、横屏合成、壁纸扩展、动态模板与本地化资源 |
-| 蓝牙 | 源码留作开发，启动参数为 `bluetooth=0`，运行包停用蓝牙服务 |
+## Maintenance
 
-### 图形驱动
+When updating the OS version, replace the system manifest, corresponding disk/mounted volumes, system library index, dyld cache metadata, and runtime resources; when kernel ABI changes, synchronize the SDK, prelink symbols, patches, and audio bindings. Companion NativeMetal revision is [fdc726f](https://github.com/FoXLinne/NativeMetal/commit/fdc726f) (recorded in `gpu-build.json`).
 
-显示合成采用 [GopFramebuffer 94af491](https://github.com/UniXNU/GopFramebuffer/commit/94af491) 的图层校验与帧同步逻辑。SM7475 使用 VIG0 至 VIG3、LM0、视频模式垂直同步中断和十二个 32 MiB 映射槽。四层合成支持 BGRA、UBWC4 BGRA、l10r 与 RGhA。视频 YUV 转换交给 Metal。
-
-图层提交时复用物理地址，读取压缩布局，检查行跨度和分配长度。画面切换由硬件中断计数和 CTL_FLUSH 确认。NativeMetal 旋转写入时通过 UBW0 清理旧配对，局部绘制继承原画面。着色器编译和渲染管线使用持久缓存。主机预编译器与设备驱动共享 AIR 源码和第 13 版缓存格式，系统着色器包随编译器版本重建。
-
-## 维护
-
-系统升级时替换系统清单、对应磁盘与挂载卷、系统库索引、动态链接缓存数据和运行资源。内核 ABI 变化时同步设备 SDK、预链接符号、补丁与音频绑定。共享源码位于 `shared/source` 与 `shared/sources`。板级适配位于 `package`、`hal`、`dts` 和 `patches`。组件来源见 [source_origins.json](source_origins.json)，蜂窝代码来源见 [UPSTREAM.json](package/xigua/UPSTREAM.json)。
-
-开发记录采用 Git 主线。本版配套 [NativeMetal fdc726f](https://github.com/FoXLinne/NativeMetal/commit/fdc726f)，镜像中的 `gpu-build.json` 记录驱动版本。
+- Component provenance: [source_origins.json](source_origins.json) · Baseband provenance: [package/xigua/UPSTREAM.json](package/xigua/UPSTREAM.json) · Upstream revisions: [upstream_revisions.json](upstream_revisions.json)
 
 ```sh
 git -C work/UniXNU-marble log --first-parent --oneline

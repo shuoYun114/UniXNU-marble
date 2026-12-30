@@ -53,6 +53,9 @@ static bool maEnabled() {
 static void maReset() {
     if (!maEnabled()) return;
     if (bb_abp_reset.pending) {maCount(6);return;}
+    printf("XIGUA ABP: maReset resets=%u abp1=%u abp3=%u abp4=%u qmux_drop=%u\n",
+        native_xigua_abp[5], native_xigua_abp[1], native_xigua_abp[3],
+        native_xigua_abp[4], bb_qmux.dropped);
     bb_abp_reset_begin();
     maStarted();
 }

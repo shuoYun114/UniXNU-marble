@@ -13,7 +13,7 @@ PATCHES = ROOT / 'patches/modem'
 # board adaptation produce the same private ACIPC/PBL build inputs.
 BRIDGE = {
     'coachz_baseband.cpp': ('f49e81794bbf46ae126cfbf3f5d4cf4992334bbcc61857c483f8d5553ab47486',
-                            '1ebe74d24fe291893cddab44d0991236c1762264aa3204c6f4e8f60e64a47649'),
+                            '484ec5d7caae158d7d60c5b6d559449771c4dbd0f9e1ba1d22408e9df20e6c69'),
     'coachz_bb_sahara.h': ('f333455861e96c1b158a38f0d5e65b671b39d84a860c48b061ee2c9abb828f89',
                            '53e2d852ced72c71ae4b41217a84a40a0922e91933cd79e37b4e2199bfd7ab7b'),
     'coachz_bb_qmux.h': ('ca786da9402bbf11eacfafa47c749aa9e2c13aebfec4a83d7b346947a05da7eb',) * 2,

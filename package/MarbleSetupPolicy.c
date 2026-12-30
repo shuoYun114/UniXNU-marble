@@ -9,6 +9,7 @@
 
 int native_marble_setup_policy(proc_t, user_addr_t);
 volatile int marble_setup_policy_status = -1;
+volatile int marble_bt_gestalt_status[4];
 
 static int exists(const char *path)
 {
@@ -151,6 +152,59 @@ static int migrateNativeDisplay(proc_t process, user_addr_t scratch)
     return error ? error : close_error;
 }
 
+static int migrateBluetoothGestalt(proc_t process, user_addr_t scratch)
+{
+    unsigned qbt = 0;
+    if (!PE_parse_boot_argn("qbt", &qbt, sizeof(qbt)) || !qbt)
+        return 0;
+    const char *marker = "/private/var/db/marble-bt-gestalt-v2";
+    int error = exists(marker);
+    marble_bt_gestalt_status[0] = error;
+    if (!error) return 0;
+    if (error != ENOENT) return error;
+    static const char *paths[] = {
+        "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist",
+        "/private/var/mobile/Library/Preferences/com.apple.MobileGestalt.plist",
+        "/private/var/mobile/Library/Preferences/com.apple.mobilegestalt.plist"
+    };
+    error = 0;
+    int moved = 0;
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        if (exists(paths[i]) != 0) continue;
+        char backup[288];
+        int picked = 0;
+        for (unsigned n = 1; n <= 4; ++n) {
+            snprintf(backup, sizeof(backup), "%s.marble-before-bt-v%u", paths[i], n);
+            if (exists(backup) == ENOENT) { picked = 1; break; }
+        }
+        if (!picked) snprintf(backup, sizeof(backup), "%s.marble-before-bt-v4", paths[i]);
+        int rc = move(process, scratch, paths[i], backup);
+        if (rc) { error = rc; break; }
+        ++moved;
+    }
+    marble_bt_gestalt_status[1] = moved;
+    if (!error) {
+        error = copyout(marker, scratch, strlen(marker) + 1);
+        if (!error) {
+            struct open_args request = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, .mode = 0600};
+            int32_t result = 0;
+            error = open(process, &request, &result);
+            if (!error) {
+                int fd = result;
+                struct fsync_args sync = {.fd = fd};
+                error = fsync(process, &sync, &result);
+                struct close_args close_request = {.fd = fd};
+                int close_error = sys_close(process, &close_request, &result);
+                if (!error) error = close_error;
+            }
+        }
+        marble_bt_gestalt_status[2] = error;
+    }
+    marble_bt_gestalt_status[3] = error;
+    printf("MarbleBluetooth: MobileGestalt migration moved=%d rc=%d\n", moved, error);
+    return error;
+}
+
 static int retireSystemAppRequest(proc_t process, user_addr_t scratch)
 {
     const char *path = "/private/var/preferences/com.apple.demo.SADForceInstall.plist";
@@ -168,6 +222,7 @@ int native_marble_setup_policy(proc_t process, user_addr_t scratch)
     if (app_error) return app_error;
     int display_error = migrateNativeDisplay(process, scratch);
     if (!display_error) display_error = refreshDisplayCache(process, scratch, 0);
+    if (!display_error) display_error = migrateBluetoothGestalt(process, scratch);
     if (display_error) return display_error;
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("marble-skip-setup", &enabled, sizeof(enabled)) || enabled != 1) return 0;

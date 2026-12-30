@@ -1,0 +1,311 @@
+--- a/MarbleNasState.inc
++++ b/MarbleNasState.inc
+@@ -10,6 +10,114 @@
+ #include "xigua/XiguaNasImsPref.h"
+ #include "xigua/XiguaBasebandControlContext.h"
+ 
++extern "C" volatile uint32_t native_xigua_sa_diag[2][16];
++extern "C" volatile uint32_t native_xigua_sa_diag[2][16] = {};
++
++static inline bool mnSaSanitize33(const uint8_t *sdu, unsigned len,
++                                  uint8_t *out, unsigned cap,
++                                  unsigned *out_len,
++                                  uint32_t *out_nr5g_dis,
++                                  uint32_t *out_mode_pref,
++                                  uint32_t *out_orig_dur,
++                                  uint32_t *out_first_tlv)
++{
++    if (!sdu || !out || len < 7u || len + 4u > cap || sdu[0] != 0u)
++        return false;
++    const unsigned payload_len = (unsigned)sdu[5] | ((unsigned)sdu[6] << 8);
++    if (payload_len != len - 7u) return false;
++    memcpy(out, sdu, len);
++    uint32_t nr5g_dis = 0xffffffffu, mode_pref = 0xffffffffu, orig_dur = 0xffu;
++    uint32_t first_tlv = 0xffu;
++    bool saw_dur = false, saw_nr5g = false;
++    unsigned at = 7u;
++    while (at < len) {
++        if (len - at < 3u) return false;
++        const unsigned t = out[at];
++        if (first_tlv == 0xffu) first_tlv = t;
++        const unsigned z = (unsigned)out[at + 1] | ((unsigned)out[at + 2] << 8);
++        if (z > len - (at + 3u)) return false;
++        if (t == 0x2eu && z == 4u) {
++            nr5g_dis = (uint32_t)out[at + 3] | ((uint32_t)out[at + 4] << 8) |
++                       ((uint32_t)out[at + 5] << 16) | ((uint32_t)out[at + 6] << 24);
++            saw_nr5g = true;
++        } else if (t == 0x11u && z == 2u) {
++            mode_pref = (uint32_t)out[at + 3] | ((uint32_t)out[at + 4] << 8);
++        } else if (t == 0x17u) {
++            if (z != 1u) return false;
++            orig_dur = out[at + 3];
++            out[at + 3] = 0x00u; /* NAS_CHANGE_DURATION_POWER_CYCLE: volatile RAM-only, never writes NV */
++            saw_dur = true;
++        }
++        at += 3u + z;
++    }
++    if (out_first_tlv) *out_first_tlv = first_tlv;
++    if (!saw_nr5g) return false;
++    unsigned final_len = len;
++    if (!saw_dur) {
++        out[final_len++] = 0x17u;
++        out[final_len++] = 0x01u;
++        out[final_len++] = 0x00u;
++        out[final_len++] = 0x00u;
++        const unsigned new_payload = final_len - 7u;
++        out[5] = (uint8_t)(new_payload & 0xffu);
++        out[6] = (uint8_t)((new_payload >> 8) & 0xffu);
++    }
++    if (out_len) *out_len = final_len;
++    if (out_nr5g_dis) *out_nr5g_dis = nr5g_dis;
++    if (out_mode_pref) *out_mode_pref = mode_pref;
++    if (out_orig_dur) *out_orig_dur = orig_dur;
++    return true;
++}
++
++static inline unsigned mnBuildCurrentPlmnInd0061(const uint8_t *resp, unsigned resp_bytes,
++                                                 uint8_t *out, unsigned cap)
++{
++    if (!resp || !out || resp_bytes < 7u || cap < 32u ||
++        xigua_plmn_rd16(resp + 5) != resp_bytes - 7u)
++        return 0;
++    const uint8_t *plmn_v = nullptr;
++    unsigned plmn_len = 0;
++    for (unsigned at = 7u; at + 3u <= resp_bytes;) {
++        const unsigned t = resp[at], z = xigua_plmn_rd16(resp + at + 1);
++        at += 3u;
++        if (z > resp_bytes - at) return 0;
++        if (t == 0x02u && z == 4u && (resp[at] | resp[at + 1] | resp[at + 2] | resp[at + 3]))
++            return 0;
++        if (t == 0x10u || (t == 0x01u && !plmn_v)) { plmn_v = resp + at; plmn_len = z; }
++        at += z;
++    }
++    XiguaNasPlmnNameParts p = {};
++    if (!plmn_v || !xigua_nas_parse_plmn_name_tlv(plmn_v, plmn_len, &p)) return 0;
++    unsigned used = 7u;
++    if (p.spn_len) {
++        const unsigned sz = 2u + p.spn_len;
++        if (used + 3u + sz > cap) return 0;
++        out[used] = 0x11u;
++        xigua_plmn_wr16(out + used + 1, static_cast<uint16_t>(sz));
++        out[used + 3] = p.spn_enc;
++        out[used + 4] = p.spn_len;
++        memcpy(out + used + 5, p.spn, p.spn_len);
++        used += 3u + sz;
++    }
++    for (unsigned i = 0; i < 2u; ++i) {
++        const uint8_t len = i ? p.long_len : p.short_len;
++        if (!len) continue;
++        const unsigned sz = 4u + len;
++        if (used + 3u + sz > cap) return 0;
++        out[used] = i ? 0x13u : 0x12u;
++        xigua_plmn_wr16(out + used + 1, static_cast<uint16_t>(sz));
++        out[used + 3] = i ? p.long_enc : p.short_enc;
++        out[used + 4] = i ? p.long_ci : p.short_ci;
++        out[used + 5] = i ? p.long_spare : p.short_spare;
++        out[used + 6] = len;
++        memcpy(out + used + 7, i ? p.long_name : p.short_name, len);
++        used += 3u + sz;
++    }
++    if (used == 7u) return 0;
++    out[0] = 0x04u; out[1] = 0x01u; out[2] = 0x00u; out[3] = 0x61u; out[4] = 0x00u;
++    xigua_plmn_wr16(out + 5, static_cast<uint16_t>(used - 7u));
++    return used;
++}
+ namespace {
+ constexpr unsigned kNasRegisterEvents = 3, kNasSystemIndication = 0x4e;
+ constexpr unsigned kNasRegisterSystem = 0x18, kNasRegisterSignal = 0x19;
+@@ -260,12 +368,16 @@
+             const uint8_t *val = sdu + at + 3;
+             if ((type >= 0x10 && type <= 0x20 && type != 0x11 && type != 0x16 && sz == 1 && *val <= 1) ||
+                 (type == 0x21 && sz == 2) ||
++                ((type == 0x29u || type == 0x61u) && sz == 1 && *val <= 1) ||
+                 (type == XIGUA_NAS_REG_IMS_PREF_TLV && sz == 1 && *val <= 1)) {
+                 has_standard = true;
+                 if (type == kNasRegisterSystem) { system_valid = true; system_val = *val; }
+                 if (type == kNasRegisterSignal) { signal_valid = true; signal_val = *val; }
+                 if (type == kNasRegisterServing) { serving_valid = true; serving_val = *val; }
+-                if (type == kNasRegisterOperatorName) { opname_valid = true; opname_val = *val; }
++                if (type == kNasRegisterOperatorName || type == 0x29u) {
++                    if (*val) { opname_valid = true; opname_val = 1; }
++                    else if (!opname_valid) { opname_valid = true; opname_val = 0; }
++                }
+                 if (type == XIGUA_NAS_REG_IMS_PREF_TLV) { ims_pref_valid = true; ims_pref_val = *val; }
+             }
+             at += 3 + sz;
+@@ -325,8 +437,14 @@
+                    (unsigned long long)owner.ims_pref.mask, now);
+         return true;
+     }
+-    // The SM7475 owns IMS and UAC. Do not claim that a request to change
+-    // modem policy succeeded, or originate an iOS 27 preference change.
++    // Keep SET_NR_DISABLE_STATUS (0x010f) blocked for NV safety.
++    if (message == 0x010fu) {
++        native_xigua_sa_diag[sub][10] = native_xigua_sa_diag[sub][10] + 1;
++        bb_nas_relay_answer(r, sdu, CBQ_ERR_NOT_SUPPORTED);
++        return true;
++    }
++    // The SM7475 owns IMS and UAC. Allow read-only 0x0110 and volatile
++    // RAM-only 0x0033 (TLV 0x17 forced to 0x00 POWER_CYCLE, never writes NV).
+     switch (message) {
+     case XIGUA_NAS_IMS_CALL_STATE: {
+         // As in Hakios NAS 00a1, relay the host notification to the
+@@ -338,6 +456,20 @@
+         }
+         break;
+     }
++    case 0x110:
++        if (r.len != 7u || sdu[0] != 0u || cbd_rd16(sdu + 5) != 0u) {
++            bb_nas_relay_answer(r, sdu, CBQ_ERR_NOT_SUPPORTED);
++            return true;
++        }
++        native_xigua_sa_diag[sub][7] = native_xigua_sa_diag[sub][7] + 1;
++        native_xigua_sa_diag[sub][8] = 0xdeadu;
++        break;
++    case 0x33:
++        if (r.len < 7u || r.len + 4u > 512u || sdu[0] != 0u || cbd_rd16(sdu + 5) != r.len - 7u) {
++            bb_nas_relay_answer(r, sdu, CBQ_ERR_NOT_SUPPORTED);
++            return true;
++        }
++        break;
+     case 0x20: case 0x24: case 0x25: case 0x31: case 0x34:
+     case 0x38: case 0x39: case 0x44: case 0x4d: case 0x4f: case 0x50: case 0x6c:
+         break;
+@@ -351,12 +483,30 @@
+         bb_nas_relay_answer(r, sdu, kNasInformationUnavailable);
+         return true;
+     }
++    unsigned req_len = r.len;
++    if (message == 0x33) {
++        uint32_t nr5g_dis = 0xffffffffu, mode_pref = 0xffffffffu, orig_dur = 0xffu, first_tlv = 0xffu;
++        if (!mnSaSanitize33(sdu, r.len, request, sizeof request, &req_len,
++                            &nr5g_dis, &mode_pref, &orig_dur, &first_tlv)) {
++            native_xigua_sa_diag[sub][14] = native_xigua_sa_diag[sub][14] + 1;
++            if (!native_xigua_sa_diag[sub][15])
++                native_xigua_sa_diag[sub][15] = (first_tlv & 0xffu) | ((r.len & 0xffffu) << 8);
++            bb_nas_relay_answer(r, sdu, CBQ_ERR_NOT_SUPPORTED);
++            return true;
++        }
++        native_xigua_sa_diag[sub][0] = native_xigua_sa_diag[sub][0] + 1;
++        native_xigua_sa_diag[sub][1] = nr5g_dis;
++        native_xigua_sa_diag[sub][2] = mode_pref;
++        native_xigua_sa_diag[sub][3] = 0xdeadu;
++        native_xigua_sa_diag[sub][11] = orig_dur;
++    } else {
++        memcpy(request, sdu, r.len);
++    }
+     for (auto &entry : state.relay) {
+         if (entry.modem_txn) continue;
+         const uint16_t modem_txn = ++state.relay_serial;
+-        memcpy(request, sdu, r.len);
+         cbq_wr16(request + 1, modem_txn);
+-        if (bb_queue_tx(owner.client.local_port, owner.client.node, owner.client.port, request, r.len)) {
++        if (bb_queue_tx(owner.client.local_port, owner.client.node, owner.client.port, request, req_len)) {
+             entry = {modem_txn, uint16_t(txn), uint16_t(message), uint16_t(slot), bb_qmux.generation[slot], uint8_t(sub), bb_now_ms()};
+             return true;
+         }
+@@ -497,7 +647,7 @@
+             deliver = (host.signal_client || host.signal_proxied) && host.signal_delivered != o.signal_sequence;
+         } else if (message == kNasServingSystem) {
+             deliver = host.serving_subscribed && host.serving_delivered != o.serving_sequence;
+-        } else if (message == kNasOperatorNameIndication) {
++        } else if (message == kNasOperatorNameIndication || message == 0x0061u) {
+             deliver = host.operator_name_subscribed && host.operator_name_delivered != o.operator_name_sequence;
+         } else if (message == XIGUA_NAS_IMS_PREF_IND) {
+             deliver = host.ims_pref_subscribed && host.ims_pref_delivered != o.ims_pref_sequence;
+@@ -509,7 +659,7 @@
+         if (message == kNasSignalIndication) host.signal_delivered = o.signal_sequence;
+         else if (message == kNasSystemIndication) host.system_delivered = o.system_sequence;
+         else if (message == kNasServingSystem) host.serving_delivered = o.serving_sequence;
+-        else if (message == kNasOperatorNameIndication) host.operator_name_delivered = o.operator_name_sequence;
++        else if (message == kNasOperatorNameIndication || message == 0x0061u) host.operator_name_delivered = o.operator_name_sequence;
+         else if (message == XIGUA_NAS_IMS_PREF_IND) host.ims_pref_delivered = o.ims_pref_sequence;
+         ++forwarded;
+         mnCount(sub, 10);
+@@ -589,9 +739,9 @@
+     }
+     if (!o.registered && !o.register_attempts) {
+         const uint8_t subscribe_full[] = {0, static_cast<uint8_t>(txn), static_cast<uint8_t>(txn >> 8),
+-                                          kNasRegisterEvents, 0, 16, 0, kNasRegisterSystem, 1, 0, 1,
++                                          kNasRegisterEvents, 0, 20, 0, kNasRegisterSystem, 1, 0, 1,
+                                           kNasRegisterSignal, 1, 0, 1, kNasRegisterServing, 1, 0, 1,
+-                                          kNasRegisterOperatorName, 1, 0, 1};
++                                          kNasRegisterOperatorName, 1, 0, 1, 0x61u, 1, 0, 1};
+         const uint8_t subscribe_min[] = {0, static_cast<uint8_t>(txn), static_cast<uint8_t>(txn >> 8),
+                                          kNasRegisterEvents, 0, 12, 0, kNasRegisterSystem, 1, 0, 1,
+                                          kNasRegisterSignal, 1, 0, 1, kNasRegisterServing, 1, 0, 1};
+@@ -787,14 +937,27 @@
+             if (bb_nas_indication_current(sub, sdu, bytes, now))
+                 bb_nas_publish_indication(sub, sdu, bytes);
+         }
+-        if (o.plmn_valid && message == kNasOperatorNameIndication && bytes <= sizeof(o.operator_name_indication)) {
++        if (o.plmn_valid && message == 0x0061u && bytes <= sizeof(o.operator_name_indication)) {
+             memcpy(o.operator_name_indication, sdu, bytes);
+             o.operator_name_size = bytes;
+             o.operator_name_time = now;
+             o.opname_queried = true;
+             if (++o.operator_name_sequence == 0) ++o.operator_name_sequence;
+-            printf("XIGUA NAS opname: sub=%u ind=40 bytes=%u time_ms=%u\n", sub, bytes, now);
+             bb_nas_publish_indication(sub, o.operator_name_indication, bytes);
++        }
++        if (message == 0x0111u) {
++            native_xigua_sa_diag[sub][13] = native_xigua_sa_diag[sub][13] + 1;
++            if (bytes <= sizeof(bb_out) - CBQ_HDR) {
++                for (unsigned slot = 0; slot < bb_qmux.modem_slots; ++slot) {
++                    const auto &host = bb_nas_state.hosts[slot];
++                    const auto &hclient = bb_qmux.client[slot];
++                    if (!hclient.used || hclient.service != kNasService || hclient.channel == CBQ_INTERNAL) continue;
++                    if (!mnHostCurrent(slot) || bb_nas_host_sub(slot) != sub || !host.subscribed) continue;
++                    const unsigned header = cbq_frame_header(bb_out, bytes, kNasService, hclient.cid);
++                    memcpy(bb_out + header, sdu, bytes);
++                    bb_push(hclient.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, header + bytes);
++                }
++            }
+         }
+         return true;
+     }
+@@ -809,6 +972,32 @@
+                 if (message == 0x44 || message == kNasGetOperatorName)
+                     printf("XIGUA NAS relay opname: sub=%u cid=%u msg=%x bytes=%u err=%u\n",
+                            sub, host.cid, message, bytes, cbd_error(sdu, bytes));
++                if (message == 0x33) {
++                    const unsigned err = cbd_error(sdu, bytes);
++                    native_xigua_sa_diag[sub][3] = err;
++                } else if (message == 0x34) {
++                    const unsigned err = cbd_error(sdu, bytes);
++                    native_xigua_sa_diag[sub][4] = native_xigua_sa_diag[sub][4] + 1;
++                    native_xigua_sa_diag[sub][12] = err;
++                    uint32_t z = 0;
++                    const uint8_t *v32 = cbd_find(sdu, bytes, 0x32u, &z);
++                    if (!v32 || z != 4u) v32 = cbd_find(sdu, bytes, 0x2eu, &z);
++                    native_xigua_sa_diag[sub][5] = (v32 && z == 4u) ? cbd_rd32(v32) : 0xffffffffu;
++                    const uint8_t *v11 = cbd_find(sdu, bytes, 0x11u, &z);
++                    native_xigua_sa_diag[sub][6] = (v11 && z == 2u) ? cbd_rd16(v11) : 0xffffffffu;
++                } else if (message == 0x110) {
++                    const unsigned err = cbd_error(sdu, bytes);
++                    native_xigua_sa_diag[sub][8] = err;
++                    uint32_t packed = 0xffffffffu;
++                    for (unsigned i = 0; i < 4u; ++i) {
++                        uint32_t z = 0;
++                        const uint8_t *tv = cbd_find(sdu, bytes, 0x10u + i, &z);
++                        if (tv && z >= 1u) {
++                            packed = (packed & ~(0xffu << (i * 8u))) | ((uint32_t)tv[0] << (i * 8u));
++                        }
++                    }
++                    native_xigua_sa_diag[sub][9] = packed;
++                }
+                 cbq_frame_header(bb_out, bytes, kNasService, host.cid);
+                 memcpy(bb_out + CBQ_HDR, sdu, bytes);
+                 cbq_wr16(bb_out + CBQ_HDR + 1, entry.host_txn);
+@@ -866,10 +1055,9 @@
+             o.opname_pcs != o.plmn_pcs) { o.due = now; return true; }
+         mnStats(sub)[13] = rc;
+         const unsigned err = cbd_error(sdu, bytes);
+-        XiguaNasPlmnNameParts parts = {};
+         uint8_t ind[sizeof(o.operator_name_indication)];
+         const unsigned ind_len = !err
+-            ? xigua_nas_build_opname_ind_from_plmn_resp(sdu, bytes, ind, sizeof(ind), &parts)
++            ? mnBuildCurrentPlmnInd0061(sdu, bytes, ind, sizeof(ind))
+             : 0;
+         if (ind_len > 7) {
+             memcpy(o.operator_name_indication, ind, ind_len);

@@ -100,6 +100,15 @@ const char *native_marble_cellular_text_fixup(unsigned index)
         "dyld_shared_cache_arm64e.36,6da0468,7f2303d5f657bda9f44f01a9,7f2303d5000080d2ff0f5fd6",
         "dyld_shared_cache_arm64e.36,6d9c590,7f2303d5f657bda9f44f01a9,7f2303d5000080d2ff0f5fd6",
     };
+#ifdef MARBLE_CACHE_24C101
+    static const char *const online_modem[] = {
+        /* D83 24C101 CommCenter: supportsLLFilters() returns true on D83,
+         * causing +0xc80414 to call ApplePDPHelperInterface::getInstance()
+         * (NULL on marble) without a null check before [x0] dereference.
+         * Return 0 so +0xc80410 branches cleanly to the epilogue (+0xc80468). */
+        "CommCenter,c8040c,8f683c94c0020034,00008052c0020034",
+    };
+#endif
     unsigned count = sizeof(entries) / sizeof(entries[0]);
     if (index < count) return entries[index];
     unsigned modem = 0;
@@ -109,6 +118,13 @@ const char *native_marble_cellular_text_fixup(unsigned index)
         if (index - count < extra) return offline[index - count];
         count += extra;
     }
+#ifdef MARBLE_CACHE_24C101
+    else {
+        const unsigned extra = sizeof(online_modem) / sizeof(online_modem[0]);
+        if (index - count < extra) return online_modem[index - count];
+        count += extra;
+    }
+#endif
     unsigned audio = 0, haptics = 0;
     PE_parse_boot_argn("marble-audio", &audio, sizeof(audio));
     PE_parse_boot_argn("marble-haptics", &haptics, sizeof(haptics));
@@ -144,7 +160,11 @@ const char *native_marble_cellular_text_fixup(unsigned index)
 #endif
         };
         _Static_assert((sizeof(entries)+sizeof(offline)+sizeof(clock_entries))/sizeof(char *)<=32,
-                       "Marble policy exceeds CS_TEXT_FIXUP_MAX");
+                       "Marble offline policy exceeds CS_TEXT_FIXUP_MAX");
+#ifdef MARBLE_CACHE_24C101
+        _Static_assert((sizeof(entries)+sizeof(online_modem)+sizeof(clock_entries))/sizeof(char *)<=32,
+                       "Marble online policy exceeds CS_TEXT_FIXUP_MAX");
+#endif
         unsigned slot = index - count;
         if (slot < sizeof(clock_entries) / sizeof(clock_entries[0])) return clock_entries[slot];
     }

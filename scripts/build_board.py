@@ -15,6 +15,7 @@ OUT = BUILD/'kernel'
 PKG = DEVICE/'package'
 SRC = DEVICE/'shared/sources'
 IRIS = SRC/'QcomIris'
+QBT = SRC/'QcaBluetooth'
 LINUX = IRIS/'deps/linux/drivers/media/platform/qcom/iris'
 BOOT = ROOT/'marble-boot/obj'
 STORAGE = ROOT/'marble-storage/obj'
@@ -22,10 +23,12 @@ LATE = {'MarbleBattery', 'MarbleBootWatchdog', 'MarbleUsb', 'NativeHomeInput',
         'MarbleWifiNet', 'NativeAES', 'NativeKeyStoreEvents', 'MarbleRootDisk',
         'IOBlockStorageDevice', 'VtParavirt', 'coachz_baseband', 'MarbleCodecDevice'}
 INCLUDES = [PKG/'MarblePkg/Include', SRC/'ArmSmmu4K', SRC/'Ath12kWifi/include',
-            SRC/'QcomGeniSpi', IRIS/'include', IRIS/'shim', IRIS/'kernel', LINUX]
+            SRC/'QcomGeniSpi', IRIS/'include', IRIS/'shim', IRIS/'kernel', LINUX,
+            QBT/'include', QBT/'src', QBT/'shim', QBT/'out/linux']
 
 
 def board_sources():
+    has_display_helpers = False
     for record in sorted(BOOT.glob('*.command.json')):
         old = Path(json.loads(record.read_text())['source'])
         group = old.parent.name
@@ -37,18 +40,21 @@ def board_sources():
         elif group != 'marble':
             source = SRC/group/old.name
         if old.stem == 'NativeLegacyDisplayHelpers':
+            has_display_helpers = True
             source = PKG/old.name
             yield record, source
             continue
         if old.stem == 'MarbleCpuPowerProfile':
             source = PKG/'MarbleCpuSleep.c'
-        if old.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')):
+        if old.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')) or old.stem in ('ArmCpu27', 'MarbleExecutableDirectory27', 'coachz_baseband'):
             continue
         if old.stem == 'MarbleUiPolicy27':
             source = PKG/'runtime/MarbleUiPolicy27.c'
         elif group.endswith(('-runtime', '-display', '-ioav')) or old.stem in ('MarbleSurfaceClock', 'MarbleSystemOS', 'MarbleUiPolicy'):
             continue
         yield record, source
+    if not has_display_helpers:
+        yield None, PKG/'NativeLegacyDisplayHelpers.cpp'
     for name in ('MarblePerfHud.cpp', 'MarbleSsc.c', 'MarbleVideoCc.c', 'MarbleAppsSmmu.c', 'MarbleVideoFirmware.c',
                  'MarbleVideo.cpp', 'MarbleVideoToolbox.cpp'):
         yield None, PKG/name
@@ -57,6 +63,11 @@ def board_sources():
         yield None, IRIS/'src'/(name + '.c')
     for name in ('IrisMedia', 'VtHost', 'VtParavirt'):
         yield None, IRIS/'kernel'/(name + '.cpp')
+    yield None, PKG/'MarbleBluetooth.cpp'
+    yield None, PKG/'MarbleBluetoothFirmware.c'
+    for name in ('qbt_core.c', 'qbt_linux.c', 'qbt_geni.c', 'qbt_transport.c'):
+        yield None, QBT/'src'/name
+    yield None, QBT/'out/linux/btqca.c'
 
 
 def compile_unit(pair, cellular, incremental=False):
@@ -80,7 +91,7 @@ def compile_unit(pair, cellular, incremental=False):
         return k.compile_source(record, source, flags, late_init=True, audio_slots=slots, incremental=incremental)
     if source.stem == 'MarbleBootWatchdog':
         flags += ['-Dmarble_original_watchdog_start=marble_original_watchdog_initialize']
-    if source.is_relative_to(IRIS) or source.stem.startswith('MarbleVideo'):
+    if source.is_relative_to(IRIS) or source.is_relative_to(QBT) or source.stem.startswith('MarbleVideo'):
         flags += ['-Wno-error']
     return k.compile_source(record, source, flags, source.stem in LATE, incremental=incremental)
 
@@ -98,6 +109,7 @@ def archive_replace(target, objects):
                 stale.append(alt)
         if stale:
             subprocess.run(['ar', 'd', target, *stale], check=True)
+    objects = list({Path(o).name: o for o in objects}.values())
     subprocess.run(['ar', 'rcs', target, *objects], check=True)
 
 
