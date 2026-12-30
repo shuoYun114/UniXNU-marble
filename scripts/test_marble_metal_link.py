@@ -37,6 +37,16 @@ class MetalLinkTests(unittest.TestCase):
                  0xD61F0180, 0xD65F03C0]
         self.assertEqual(self.rewrite(words), words)
 
+    def test_backward_switch_target(self):
+        # The other prepare_batch_impl dispatch uses a negative ADR displacement.
+        # Place its case label exactly at the start of the synthetic function.
+        words = [0xD503201F] * 86 + [0x10FFF549, 0x7868796A, 0x8B0A0929, 0xD61F0120]
+        self.assertEqual(self.rewrite(words), words)
+
+    def test_link_register_is_unchanged(self):
+        words = [0xD63F03C0, 0xD61F03C0]
+        self.assertEqual(self.rewrite(words), words)
+
     def test_call_and_tail_call_still_use_the_bridge(self):
         # A nonlocal ADR, mismatched index, or overwritten destination is not a switch.
         for seq in ([0x10000089, 0x7868796A, 0x8B0A0929, 0xD63F0120],
