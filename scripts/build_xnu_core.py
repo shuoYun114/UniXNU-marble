@@ -28,7 +28,12 @@ def main():
     subprocess.run(['bash', 'scripts/build-xnu-4k-baseline.sh'], check=True, cwd=root,
                    env=dict(os.environ, XNU_BOOTSTRAP='1', XNU_BUILD_TARGET='exporthdrs', JOBS=str(ctx.jobs)))
     build = root / 'build/xnu'
-    flags = '-DXNU_NATIVE_PAN=1 -DXNU_SOURCE_CORECRYPTO14=1 -DXNU_BOOT_PROGRESS=0 -DXNU_ARM64_16K_PAGES=1'
+    # Pass the page size to both C and assembly. CFLAGS_EXTRA only reaches C/C++.
+    flags = '-DXNU_NATIVE_PAN=1 -DXNU_BOOT_PROGRESS=0 -DXNU_ARM64_16K_PAGES=1'
+    if ctx.config['XNU_ARMCPU']:
+        flags += ' -DXNU_ARMCPU=1'
+    if ctx.config['XNU_CRYPTO_BOOTSTRAP'] == 'source':
+        flags += ' -DXNU_SOURCE_CORECRYPTO14=1'
     subprocess.run([
         'make', '-C', '.cache/xnu-work', 'build', 'SDKROOT=iphoneos', 'ARCH_CONFIGS=ARM64',
         'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=RELEASE', 'MARBLE_CORE_ARCHIVE=1',
@@ -42,10 +47,18 @@ def main():
         f'SYMROOT={build}/ios-release-sym', f'DSTROOT={build}/ios-release-dst',
     ], check=True, cwd=root, env=dict(os.environ, KERNEL_SDKROOT=str(sdk),
                                      XNU_AVAILABILITY_PL=str(sdk / 'usr/local/libexec/availability.pl')))
-    archive = build / 'ios-release-obj/RELEASE_ARM64_BCM2837/marble-core.a'
+    obj = build / 'ios-release-obj/RELEASE_ARM64_BCM2837'
+    archive = obj / 'marble-core.a'
+    assym = (obj / 'osfmk/RELEASE/assym.s').read_text().splitlines()
+    if '#define PGBYTES_NUM 16384' not in assym:
+        raise ValueError('XNU did not generate 16 KiB ARM page constants')
     subprocess.run(['xcrun', 'lipo', archive, '-verify_arch', 'arm64e'], check=True)
     members = subprocess.check_output(['xcrun', 'ar', 't', archive], text=True).splitlines()
-    print(f'{archive.name}: {len(members)} members, {archive.stat().st_size} bytes, arm64e')
+    expected = {Path(path).name for path in (obj / 'link.filelist').read_text().splitlines() if path}
+    missing = expected.union({'version.o', 'lastkerneldataconst.o', 'lastkernelconstructor.o'}) - set(members)
+    if missing:
+        raise ValueError(f'Missing kernel objects: {sorted(missing)}')
+    print(f'{archive.name}: {len(members)} members, {archive.stat().st_size} bytes, arm64e, 16 KiB pages')
 
 
 if __name__ == '__main__':
