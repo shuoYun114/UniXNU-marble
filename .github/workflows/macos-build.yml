@@ -2,6 +2,12 @@ name: Marble macOS build
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Select the independent macOS build jobs
+        type: choice
+        options: [all, components, kernel]
+        default: all
 
 permissions:
   contents: read
@@ -12,6 +18,7 @@ defaults:
 
 jobs:
   components:
+    if: inputs.target != 'kernel'
     name: iOS arm64e components and Apple Silicon tests
     runs-on: macos-26
     timeout-minutes: 20
@@ -75,3 +82,35 @@ jobs:
           "$RUNNER_TEMP/display"
           xcrun clang -Ipackage -framework CoreFoundation -framework CoreAudio scripts/tests/marble_haptics_hal.c -o "$RUNNER_TEMP/haptics"
           "$RUNNER_TEMP/haptics"
+
+  kernel:
+    if: inputs.target != 'components'
+    name: XNU arm64e RELEASE core archive (16 KiB)
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check host tools and stage the matching UniXNU profile
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 --version
+          for tool in cmake ninja unifdef; do
+            if ! command -v "$tool"; then
+              brew install "$tool"
+              echo "$(brew --prefix "$tool")/bin" >> "$GITHUB_PATH"
+            fi
+          done
+          cp -R shared/source "$RUNNER_TEMP/stack"
+          mkdir -p "$RUNNER_TEMP/stack/profiles/os"
+          ln -s "$GITHUB_WORKSPACE/profiles/os/kernel" "$RUNNER_TEMP/stack/profiles/os/kernel"
+      - name: Compile the kernel objects and verify the core archive
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          export PYTHONPATH="$RUNNER_TEMP/stack/scripts"
+          python3 -u scripts/build_xnu_core.py

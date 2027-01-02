@@ -1,0 +1,13 @@
+--- a/makedefs/MakeInc.kernel
++++ b/makedefs/MakeInc.kernel
+@@ -82,3 +82,9 @@
+
+-ifeq ($(BUILD_XNU_LIBRARY),1)
++ifeq ($(MARBLE_CORE_ARCHIVE),1)
++# Use the kernel object lists and flags. Final linking needs local board archives.
++do_build_kernel: $(TARGET)/marble-core.a
++$(TARGET)/marble-core.a: $(addprefix $(TARGET)/,$(foreach component,$(COMPONENT_LIST),$(component)/$(CURRENT_KERNEL_CONFIG)/$(component).filelist)) version.o lastkerneldataconst.o lastkernelconstructor.o
++	$(_v)$(CAT) $(filter %.filelist,$+) > link.filelist
++	$(_v)$(LIBTOOL) -ca -filelist link.filelist $(filter %.o,$+) -o $@
++else ifeq ($(BUILD_XNU_LIBRARY),1)
+ do_build_kernel: $(KERNEL_STATIC_LINK_TARGETS)

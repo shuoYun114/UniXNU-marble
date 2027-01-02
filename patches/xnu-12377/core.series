@@ -1,0 +1,12 @@
+# Public RELEASE core only. The PMGR boot trace needs the full device integration.
+arch:../../../patches/xnu-12377/darwin26-syscalls.patch
+arch:../../../patches/xnu-12377/darwin26-kpi.patch
+arch:../../../patches/xnu-12377/darwin26-shared-region.patch
+../xnu-11417/native-rtc.patch
+../xnu-11417/early-video-console.patch
+../xnu-11417/fractional-mhz-microtime.patch
+../xnu-11417/release-msgbuf-size.patch
+../xnu-11417/marble-retained-sleep.patch
+../xnu-11417/marble-storage-capacity.patch
+bcm2837-16k.patch
+core-archive.patch

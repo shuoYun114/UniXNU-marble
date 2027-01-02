@@ -1,0 +1,11 @@
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -18,4 +18,8 @@
+ #define __ARM_DEBUG__             7
++#if XNU_ARM64_16K_PAGES
++#define __ARM_16K_PG__            1
++#else
+ #define __ARM64_PMAP_SUBPAGE_L1__ 1
++#endif
+
+ /* Native ARMv8.1+ targets select PAN explicitly; the original A53 target has none. */
