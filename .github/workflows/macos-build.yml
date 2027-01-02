@@ -42,7 +42,7 @@ jobs:
           done
           xcrun ar rcs out/libMarbleBoard.a out/board/*.o
           xcrun ar t out/libMarbleBoard.a
-          xcrun lipo -verify_arch arm64e out/libMarbleBoard.a
+          xcrun lipo out/libMarbleBoard.a -verify_arch arm64e
       - name: Link power management, Bluetooth and the audio and haptics driver
         run: |
           xcrun --sdk iphoneos clang -target "$IOS_TARGET" -dynamiclib -Os -Wall -Werror \
@@ -58,7 +58,7 @@ jobs:
           PY
           for binary in out/MarblePowerThreads.dylib out/unixnu-BlueTool out/MarbleHaptics.driver/MarbleHaptics; do
             file "$binary"
-            xcrun lipo -verify_arch arm64e "$binary"
+            xcrun lipo "$binary" -verify_arch arm64e
           done
       - name: Run all five ARM64 GPU host tests
         if: ${{ !cancelled() }}

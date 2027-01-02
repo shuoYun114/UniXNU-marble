@@ -151,9 +151,11 @@ int main()
         CHECK(p.submit.submit(&buffer,1,0,&fence)==kIOReturnSuccess && fence==1);
         CHECK(fixture.cache_calls==cache_calls+1 && mmio[(CB+0x618)/4]==0xffffffffu);
         CHECK(native_adreno_coherence[0]==0);
-        CHECK(cp.writes.back()==0x0807 && cp.regs[0x0807]==11+4+31);
-        CHECK((ringmem[11]>>16&0x7fu)==0x3f && (ringmem[11]&0x3fffu)==3);
-        CHECK(ringmem[12]==0x800000 && ringmem[13]==0 && ringmem[14]==1024);
+        /* The 13-word prologue disables IFPC on both threads before selecting BR. */
+        CHECK(cp.writes.back()==0x0807 && cp.regs[0x0807]==13+4+31);
+        CHECK((ringmem[2]>>16&0x7fu)==0x65 && ringmem[3]==0x101);
+        CHECK((ringmem[13]>>16&0x7fu)==0x3f && (ringmem[13]&0x3fffu)==3);
+        CHECK(ringmem[14]==0x800000 && ringmem[15]==0 && ringmem[16]==1024);
         CHECK(p.object.deviceReferences()==2); /* mapping + job */
         CHECK(p.submit.outstanding()==1 && p.submit.stats().references_held==1);
         CHECK(p.submit.detach()==kIOReturnBusy);
@@ -302,7 +304,7 @@ int main()
         /* Duplicate buffers share one device reference. */
         NativeAdrenoSubmitBuffer twice[2]={{p.handle,0x800000,4096},{p.handle,0x800000,4096}};
         CHECK(p.submit.submit(twice,2,0,&fence)==kIOReturnSuccess);
-        CHECK(p.object.deviceReferences()==2 && cp.regs[0x0807]==11+8+31);
+        CHECK(p.object.deviceReferences()==2 && cp.regs[0x0807]==13+8+31);
         fencemem[1]=1;
         CHECK(p.submit.wait(1,&ringclock,100)==kIOReturnSuccess && p.object.deviceReferences()==1);
         CHECK(p.submit.detach()==kIOReturnSuccess);
