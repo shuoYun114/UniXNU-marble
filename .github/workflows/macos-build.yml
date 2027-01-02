@@ -1,0 +1,77 @@
+name: Marble macOS build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  components:
+    name: iOS arm64e components and Apple Silicon tests
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Xcode and board target
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 --version
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from target import SYSTEM, IOS_TARGET, PAGE_SIZE
+          print(SYSTEM['version'], SYSTEM['build'], IOS_TARGET, PAGE_SIZE)
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              print('IOS_TARGET=' + IOS_TARGET, file=env)
+          PY
+      - name: Compile 12 board modules and verify the arm64e archive
+        run: |
+          mkdir -p out/board
+          for source in GeniI2c QcomGlink QcomMdt QcomQmp QcomQrtr QcomRpmh QcomSmem QcomSmp2p \
+                        MarbleBattmgr MarbleVideoCc MarbleIpaFirmware MarbleAppsSmmu; do
+            xcrun --sdk iphoneos clang -target "$IOS_TARGET" -mkernel -DKERNEL=1 -DXNU_ARM64_16K_PAGES=1 \
+              -O2 -std=gnu11 -c "package/$source.c" -o "out/board/$source.o"
+          done
+          xcrun ar rcs out/libMarbleBoard.a out/board/*.o
+          xcrun ar t out/libMarbleBoard.a
+          xcrun lipo -verify_arch arm64e out/libMarbleBoard.a
+      - name: Link power management, Bluetooth and the audio and haptics driver
+        run: |
+          xcrun --sdk iphoneos clang -target "$IOS_TARGET" -dynamiclib -Os -Wall -Werror \
+            -install_name @rpath/MarblePowerThreads.dylib package/runtime/MarblePowerThreads.c \
+            -o out/MarblePowerThreads.dylib
+          xcrun --sdk iphoneos clang -target "$IOS_TARGET" -fblocks -Os -Wall -Wextra -Werror \
+            shared/sources/QcaBluetooth/userland/BlueTool.c -o out/unixnu-BlueTool
+          PYTHONPATH=scripts python3 - "$(xcrun --sdk iphoneos --show-sdk-path)" "$(xcrun --sdk macosx --show-sdk-path)" <<'PY'
+          from pathlib import Path
+          import sys
+          from build_marble_haptics import build_driver
+          build_driver(Path('out'), Path(sys.argv[1]), Path(sys.argv[2]))
+          PY
+          for binary in out/MarblePowerThreads.dylib out/unixnu-BlueTool out/MarbleHaptics.driver/MarbleHaptics; do
+            file "$binary"
+            xcrun lipo -verify_arch arm64e "$binary"
+          done
+      - name: Run all five ARM64 GPU host tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_gpu_host.py
+      - name: Check scanout and Metal
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_marble_gpu_scanout.py
+      - name: Compile and run power, display and haptics tests
+        if: ${{ !cancelled() }}
+        run: |
+          xcrun clang -Os -Wall -Werror -Ipackage/runtime scripts/tests/marble_power_threads.c -o "$RUNNER_TEMP/threads"
+          "$RUNNER_TEMP/threads"
+          xcrun clang -fblocks -Ipackage -framework Foundation -framework IOKit scripts/tests/marble_display_radius.m -o "$RUNNER_TEMP/display"
+          "$RUNNER_TEMP/display"
+          xcrun clang -Ipackage -framework CoreFoundation -framework CoreAudio scripts/tests/marble_haptics_hal.c -o "$RUNNER_TEMP/haptics"
+          "$RUNNER_TEMP/haptics"

@@ -82,7 +82,12 @@ int main() {@autoreleasepool {
     assert(own.pending==0 && own.shown==3);assert(own.latched(0));
     assert(!own.begin(0));assert(own.begin(1));assert(!own.begin(2));assert(own.latched(1));
     own.restored();assert(own.shown==3 && own.pending==3);
-    id<MTLDevice> device=MTLCreateSystemDefaultDevice();assert(device);
+    id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+    if (!device && getenv("GITHUB_ACTIONS")) {
+        puts("::warning::Scanout layout and latch tests passed. No Metal device for pixel tests.");
+        return 0;
+    }
+    assert(device);
     // The production client encodes real Metal blits into each selected target.
     // The test transport checks completion pixels and the previous target.
     const uint32_t versions[] = {NGP_VERSION,NGP_VERSION_BUFFERED};

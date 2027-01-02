@@ -9,8 +9,10 @@ import tempfile
 DEVICE = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--root', type=Path, help='Optional historical build tree')
+parser.add_argument('--irq-only', action='store_true', help='Run only the cross-platform Gen7 IRQ test')
 args = parser.parse_args()
 sys.path.insert(0, str(DEVICE / 'scripts'))
+from host_toolchain import host_cxx
 driver = args.root.resolve() / 'gpu/AdrenoMetal' if args.root else DEVICE / 'shared/sources/AdrenoMetal'
 source = (DEVICE / 'package/MarbleAdreno.cpp').read_text()
 start = source.index('    static void finishPreemption(')
@@ -64,10 +66,14 @@ with tempfile.TemporaryDirectory(prefix='marble-gpu-scanout-') as tmp:
     test = tmp / 'irq.cpp'
     test.write_text(fixture)
     flags = ['-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined']
-    subprocess.run(['xcrun', 'clang++', *flags, '-I', DEVICE / 'package', test, '-o', tmp / 'irq'], check=True)
+    subprocess.run([*host_cxx(), *flags, '-I', DEVICE / 'package', test, '-o', tmp / 'irq'], check=True)
     subprocess.run([tmp / 'irq'], check=True)
     print('PASS: Gen7 fence IRQ bit 20 and deferred preemption completion', flush=True)
-    subprocess.run(['xcrun', 'clang++', *flags, '-fobjc-arc', '-Wno-unused-parameter',
+    if args.irq_only:
+        raise SystemExit(0)
+    if sys.platform != 'darwin':
+        raise SystemExit('MarbleScanoutHost.mm requires macOS Foundation/Metal/IOSurface frameworks; pass --irq-only on Linux.')
+    subprocess.run([*host_cxx(), *flags, '-fobjc-arc', '-Wno-unused-parameter',
                     '-Wno-deprecated-declarations', '-I', DEVICE / 'package', '-I', driver,
                     DEVICE / 'package/tests/MarbleScanoutHost.mm',
                     '-framework', 'Foundation', '-framework', 'Metal', '-framework', 'IOSurface',
